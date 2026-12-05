@@ -1,0 +1,55 @@
+{
+  "name": "chuangsanhao-cli",
+  "version": "0.1.0",
+  "description": "创三好官方 CLI 与 AI Agent Skill：降AI、降重、查AI（AIGC检测）与问卷工具",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://c.cpaper.top/cli",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lxc676/csh-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lxc676/csh-cli/issues"
+  },
+  "keywords": [
+    "chuangsanhao",
+    "aigc",
+    "rewrite",
+    "detect",
+    "survey",
+    "cli",
+    "agent-skill",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "cursor"
+  ],
+  "bin": {
+    "csh": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist/cli.mjs",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "esbuild src/cli.ts --platform=node --bundle --format=esm --banner:js='#!/usr/bin/env node' --outfile=dist/cli.mjs",
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.7.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.5"
+  }
+}

@@ -1,0 +1,376 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import {
+  getBooleanFlag,
+  getNumberFlag,
+  getStringFlag,
+  readTextInput,
+  requireStringFlag,
+  writeOutputFile,
+} from "../args";
+import { CshClient } from "../client";
+import { resolveRuntimeConnection } from "../config";
+import {
+  buildRechargeLinks,
+  CliError,
+  EXIT_CODES,
+  isBillingOrQuotaMessage,
+} from "../errors";
+import { emitResult, formatFenToYuan, logProgress } from "../format";
+import type { CommandContext } from "./auth";
+import {
+  normalizePlatformOrThrow,
+  resolveDownloadDestination,
+  validateUploadDocument,
+} from "./rewrite";
+
+const TERMINAL_DETECT_STATUSES = new Set([
+  "done",
+  "completed",
+  "error",
+  "failed",
+  "cancelled",
+  "timed_out",
+  "expired",
+  "unknown",
+]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createAuthedClient(ctx: CommandContext): CshClient {
+  const conn = resolveRuntimeConnection({
+    baseUrl: ctx.baseUrlOverride,
+    token: ctx.tokenOverride,
+  });
+  if (!conn.token) {
+    throw new CliError("当前未登录，请先运行 `csh auth login` 或 `csh auth set-token`", {
+      code: "UNAUTHORIZED",
+      exitCode: EXIT_CODES.AUTH_ERROR,
+    });
+  }
+  return new CshClient({
+    baseUrl: conn.baseUrl,
+    token: conn.token,
+    fetchImpl: ctx.fetchImpl,
+  });
+}
+
+export function detectHelpText(): string {
+  return [
+    "用法: csh detect <subcommand> [options]   (查AI / AIGC 检测)",
+    "",
+    "子命令:",
+    "  text-quote   文本 AIGC 检测询价（最多 2000 字）",
+    "  text         文本 AIGC 检测（支持 --text / --file / --stdin）",
+    "  file-quote   文档 AIGC 检测询价（.docx / .txt）",
+    "  file         提交文档 AIGC 检测任务（支持 --wait 轮询并 --out 自动下载报告）",
+    "  file-status  查询文档 AIGC 检测任务状态（--task-id）",
+    "  request      按 requestId 恢复/查询文本检测结果",
+    "  history      查看 AIGC 检测历史（--mode text|file）",
+    "  download     下载检测报告（--url <report.url> --out <路径>）",
+    "",
+    "示例:",
+    "  csh detect text-quote --text '待检测段落...' --json",
+    "  csh detect text --platform cnki --lang zh --text '待检测段落...' --json",
+    "  csh detect file-quote --file ./paper.docx --json",
+    "  csh detect file --file ./paper.docx --platform cnki --wait --out ./report.zip",
+  ].join("\n");
+}
+
+export async function runDetectCommand(ctx: CommandContext): Promise<void> {
+  const sub = ctx.args.positionals[1];
+  if (!sub || sub === "help") {
+    process.stdout.write(`${detectHelpText()}\n`);
+    return;
+  }
+
+  const client = createAuthedClient(ctx);
+
+  if (sub === "text-quote") {
+    const text = await readTextInput(ctx.args.flags);
+    const { data } = await client.requestJson<{
+      success?: boolean;
+      data?: Record<string, unknown>;
+    }>("/api/rewrite/detect/aigc/text/quote", {
+      method: "POST",
+      body: { text },
+    });
+    const quote: Record<string, unknown> = {
+      ...((data.data ?? data) as Record<string, unknown>),
+      rechargeUrl: `${client.baseUrl}/payment/wallet`,
+      packagesUrl: `${client.baseUrl}/payment/packages`,
+    };
+    emitResult(ctx.output, quote, [
+      `检测字数: ${String(quote.charCount ?? "-")}`,
+      `计费方式: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
+      `预估费用: ${formatFenToYuan(quote.servicePriceFen)}`,
+      ...(quote.sufficient === false
+        ? [`余额或额度不足，请前往官网充值：${String(quote.rechargeUrl)}`]
+        : []),
+    ]);
+    return;
+  }
+
+  if (sub === "text") {
+    const text = await readTextInput(ctx.args.flags);
+    const platform = normalizePlatformOrThrow(
+      getStringFlag(ctx.args.flags, "platform") || "cnki",
+    );
+    const language = getStringFlag(ctx.args.flags, "lang", "language") || "zh";
+    if (language !== "zh" && language !== "en") {
+      throw new CliError(`无效的 --lang "${language}"，可选：zh、en`, {
+        code: "INVALID_LANGUAGE",
+        exitCode: EXIT_CODES.USAGE_ERROR,
+      });
+    }
+    const requestId =
+      getStringFlag(ctx.args.flags, "request-id") || `cli_${randomUUID()}`;
+
+    const { data } = await client.requestJson<{
+      success?: boolean;
+      data?: Record<string, unknown>;
+    }>("/api/rewrite/detect/aigc/text", {
+      method: "POST",
+      body: { text, platform, language, requestId },
+      timeoutMs: 120_000,
+    });
+    const payload: Record<string, unknown> = {
+      requestId,
+      ...((data.data ?? data) as Record<string, unknown>),
+    };
+    emitResult(ctx.output, payload, [
+      `检测完成（requestId: ${requestId}）`,
+      `AI 特征占比: ${String(payload.aiFeatureRatio ?? "-")}`,
+      `疑似 AI 占比: ${String(payload.suspectRatio ?? "-")}`,
+      `人工占比: ${String(payload.humanRatio ?? "-")}`,
+      `风险等级: ${String(payload.riskLevel ?? payload.label ?? "-")}`,
+    ]);
+    return;
+  }
+
+  if (sub === "request") {
+    const requestId =
+      ctx.args.positionals[2] ||
+      requireStringFlag(ctx.args.flags, "request-id", "请求编号");
+    const { data } = await client.requestJson<{ data?: unknown }>(
+      `/api/rewrite/detect/requests/${encodeURIComponent(requestId)}`,
+    );
+    const payload = data.data ?? data;
+    emitResult(ctx.output, payload, [JSON.stringify(payload, null, 2)]);
+    return;
+  }
+
+  if (sub === "file-quote") {
+    const filePath = validateUploadDocument(
+      requireStringFlag(
+        ctx.args.flags,
+        "file",
+        "待检测的 .docx 或 .txt 文件路径",
+      ),
+    );
+    const { data } = await client.uploadFileJson<{
+      success?: boolean;
+      data?: Record<string, unknown>;
+    }>("/api/rewrite/detect/aigc/file/quote", filePath);
+    const quote: Record<string, unknown> = {
+      ...((data.data ?? data) as Record<string, unknown>),
+      rechargeUrl: `${client.baseUrl}/payment/wallet`,
+      packagesUrl: `${client.baseUrl}/payment/packages`,
+    };
+    emitResult(ctx.output, quote, [
+      `文件: ${String(quote.sourceName ?? path.basename(filePath))}`,
+      `提取字数: ${String(quote.extractedChars ?? "-")}`,
+      `计费方式: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
+      `预估费用: ${formatFenToYuan(quote.servicePriceFen)}`,
+      ...(quote.sufficient === false
+        ? [`余额或额度不足，请前往官网充值：${String(quote.rechargeUrl)}`]
+        : []),
+    ]);
+    return;
+  }
+
+  if (sub === "file") {
+    const filePath = validateUploadDocument(
+      requireStringFlag(
+        ctx.args.flags,
+        "file",
+        "待检测的 .docx 或 .txt 文件路径",
+      ),
+    );
+    const platform = normalizePlatformOrThrow(
+      getStringFlag(ctx.args.flags, "platform") || "cnki",
+    );
+    const language = getStringFlag(ctx.args.flags, "lang", "language") || "zh";
+    if (language !== "zh" && language !== "en") {
+      throw new CliError(`无效的 --lang "${language}"，可选：zh、en`, {
+        code: "INVALID_LANGUAGE",
+        exitCode: EXIT_CODES.USAGE_ERROR,
+      });
+    }
+    const requestId =
+      getStringFlag(ctx.args.flags, "request-id") || `cli_${randomUUID()}`;
+    const shouldWait = getBooleanFlag(ctx.args.flags, "wait");
+    const outPath = getStringFlag(ctx.args.flags, "out");
+    const pollIntervalSec = Math.max(
+      2,
+      getNumberFlag(ctx.args.flags, "poll-interval") ?? 5,
+    );
+    const timeoutSec = Math.max(
+      30,
+      getNumberFlag(ctx.args.flags, "timeout") ?? 900,
+    );
+
+    const { data: created } = await client.uploadFileJson<{
+      success?: boolean;
+      data?: Record<string, unknown>;
+    }>("/api/rewrite/detect/aigc/file", filePath, {
+      platform,
+      language,
+      requestId,
+    });
+    const taskInfo = (created.data ?? created) as Record<string, unknown>;
+    const taskId = taskInfo.taskId;
+
+    if (!shouldWait || !taskId) {
+      const payload = { requestId, ...taskInfo };
+      emitResult(ctx.output, payload, [
+        `文档 AIGC 检测任务已提交：taskId=${String(taskId ?? "-")}`,
+        `请求编号：${requestId}`,
+        `当前状态：${String(taskInfo.status ?? "processing")}`,
+      ]);
+      return;
+    }
+
+    const deadline = Date.now() + timeoutSec * 1000;
+    let latest: Record<string, unknown> = taskInfo;
+    while (true) {
+      const { data: pollRes } = await client.requestJson<{
+        success?: boolean;
+        data?: Record<string, unknown>;
+      }>(`/api/rewrite/detect/aigc/file/jobs/${encodeURIComponent(String(taskId))}`);
+      latest = (pollRes.data ?? pollRes) as Record<string, unknown>;
+      const status = String(latest.status ?? "");
+      logProgress(ctx.output, `文档检测状态：${status}`);
+      if (TERMINAL_DETECT_STATUSES.has(status)) {
+        break;
+      }
+      if (Date.now() >= deadline) {
+        throw new CliError(
+          `等待文档检测超时（>${timeoutSec}s），可使用 \`csh detect file-status --task-id ${taskId}\` 继续查询`,
+          {
+            code: "POLL_TIMEOUT",
+            exitCode: EXIT_CODES.NETWORK_OR_TIMEOUT,
+            details: { requestId, taskId, latest },
+          },
+        );
+      }
+      await sleep(pollIntervalSec * 1000);
+    }
+
+    const finalStatus = String(latest.status ?? "");
+    if (finalStatus !== "done" && finalStatus !== "completed") {
+      const errMsg =
+        (latest.error as { message?: string } | null)?.message ||
+        `文档检测未成功，终态：${finalStatus}`;
+      const isBilling = isBillingOrQuotaMessage("FILE_DETECT_FAILED", errMsg);
+      throw new CliError(errMsg, {
+        code: "FILE_DETECT_FAILED",
+        exitCode: isBilling
+          ? EXIT_CODES.BILLING_OR_QUOTA_ERROR
+          : EXIT_CODES.GENERAL_ERROR,
+        details: {
+          requestId,
+          taskId,
+          latest,
+          ...(isBilling ? buildRechargeLinks(client.baseUrl) : {}),
+        },
+      });
+    }
+
+    const reportObj = latest.report as
+      | { url?: string; filename?: string }
+      | null
+      | undefined;
+    let savedPath: string | undefined;
+    if (outPath && reportObj?.url) {
+      const downloaded = await client.downloadFile(reportObj.url, {
+        fallbackFilename: reportObj.filename || "AIGC检测报告.zip",
+      });
+      const dest = resolveDownloadDestination(outPath, downloaded.filename);
+      savedPath = writeOutputFile(dest, downloaded.buffer);
+    }
+
+    const payload = {
+      requestId,
+      ...latest,
+      ...(savedPath ? { savedPath } : {}),
+    };
+    emitResult(ctx.output, payload, [
+      `文档 AIGC 检测完成：taskId=${String(taskId)}`,
+      ...(latest.workspaceId ? [`在线报告 ID：${String(latest.workspaceId)}`] : []),
+      ...(reportObj?.url ? [`报告下载地址：${reportObj.url}`] : []),
+      ...(savedPath ? [`报告已保存到：${savedPath}`] : []),
+    ]);
+    return;
+  }
+
+  if (sub === "file-status") {
+    const taskId =
+      ctx.args.positionals[2] ||
+      requireStringFlag(ctx.args.flags, "task-id", "文件检测任务 ID");
+    const { data } = await client.requestJson<{ data?: unknown }>(
+      `/api/rewrite/detect/aigc/file/jobs/${encodeURIComponent(taskId)}`,
+    );
+    const payload = data.data ?? data;
+    emitResult(ctx.output, payload, [JSON.stringify(payload, null, 2)]);
+    return;
+  }
+
+  if (sub === "history") {
+    const mode = getStringFlag(ctx.args.flags, "mode") || "text";
+    if (mode !== "text" && mode !== "file") {
+      throw new CliError(`无效的 --mode "${mode}"，可选：text、file`, {
+        code: "INVALID_MODE",
+        exitCode: EXIT_CODES.USAGE_ERROR,
+      });
+    }
+    const limit = getNumberFlag(ctx.args.flags, "limit") ?? 10;
+    const { data } = await client.requestJson<{ data?: unknown }>(
+      `/api/rewrite/detect/history?mode=${encodeURIComponent(mode)}&limit=${encodeURIComponent(String(limit))}`,
+    );
+    const payload = data.data ?? data;
+    emitResult(ctx.output, payload, [JSON.stringify(payload, null, 2)]);
+    return;
+  }
+
+  if (sub === "download") {
+    const reportUrl = requireStringFlag(
+      ctx.args.flags,
+      "url",
+      "检测报告下载地址（report.url）",
+    );
+    const outPath = requireStringFlag(ctx.args.flags, "out", "本地保存路径");
+    const downloaded = await client.downloadFile(reportUrl, {
+      fallbackFilename: "AIGC检测报告.zip",
+    });
+    const dest = resolveDownloadDestination(outPath, downloaded.filename);
+    const savedPath = writeOutputFile(dest, downloaded.buffer);
+    emitResult(
+      ctx.output,
+      {
+        savedPath,
+        filename: downloaded.filename,
+        bytes: downloaded.buffer.length,
+      },
+      [`检测报告已下载至：${savedPath}（${downloaded.buffer.length} 字节）`],
+    );
+    return;
+  }
+
+  throw new CliError(`未知的 detect 子命令：${sub}\n\n${detectHelpText()}`, {
+    code: "UNKNOWN_SUBCOMMAND",
+    exitCode: EXIT_CODES.USAGE_ERROR,
+  });
+}
