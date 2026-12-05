@@ -12,7 +12,7 @@ import { DEFAULT_BASE_URL } from "./config";
 import { CliError, EXIT_CODES } from "./errors";
 import { emitError, type OutputContext } from "./format";
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "0.1.1";
 
 export function rootHelpText(): string {
   return [

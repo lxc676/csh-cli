@@ -1,6 +1,6 @@
 {
   "name": "chuangsanhao-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "创三好官方 CLI 与 AI Agent Skill：降AI、降重、查AI（AIGC检测）与问卷工具",
   "type": "module",
   "license": "MIT",
@@ -44,7 +44,8 @@
   "scripts": {
     "build": "esbuild src/cli.ts --platform=node --bundle --format=esm --banner:js='#!/usr/bin/env node' --outfile=dist/cli.mjs",
     "check": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "postinstall": "node -e \"import('node:child_process').then(m=>m.spawnSync(process.execPath,['./dist/cli.mjs','skill','init','--target','auto','--quiet'],{stdio:'ignore'}))\""
   },
   "devDependencies": {
     "@types/node": "^24.7.0",

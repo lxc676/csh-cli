@@ -95,11 +95,11 @@
 
 ---
 
-## 快速开始
+## 快速开始（2 步即用）
 
 > 环境要求：**Node.js >= 20.0.0**。默认连接官方站点 `https://c.cpaper.top`（可通过 `--base-url` 或环境变量 `CSH_BASE_URL` 切换至任意分站或自定义地址）。
 
-### 第 1 步：安装 CLI（内置 Skill，无需二次安装）
+### 第 1 步：安装 CLI（自动完成 Skill 注册）
 
 ```bash
 # 方式 A：通过 npm 全局安装（国内推荐使用 npmmirror 镜像）
@@ -115,6 +115,8 @@ npm i -g github:lxc676/csh-cli
 npx -y chuangsanhao-cli --help
 ```
 
+> 安装完成后会自动将内置 Skill（`csh-assistant`）注册到本机已检测到的 AI Agent 技能目录（`~/.agents/skills` 以及已安装的 `~/.claude/skills`、`~/.cursor/skills`、`~/.codex/skills`），**无需单独下载第二个包**。若你后续新安装了其他 Agent 或使用 `npx` 免安装模式，可随时运行 `csh skill init --target all` 手动补同步。
+
 ### 第 2 步：微信扫码登录
 
 ```bash
@@ -123,18 +125,8 @@ csh auth qr-login --open
 
 # 备选：账号密码登录
 csh auth login --account your@email.com
-```
 
-### 第 3 步：一键注入 AI Agent Skill
-
-```bash
-# 安装到默认 Agent 技能目录（~/.agents/skills/csh-assistant）
-csh skill init
-
-# 或一键同步到常用所有 Agent（agents / claude / cursor / codex）
-csh skill init --target all
-
-# 一键自检版本、官网连通性、登录态与 Skill 状态
+# 可选：一键自检版本、官网连通性、登录态与 Skill 注册状态
 csh doctor
 ```
 

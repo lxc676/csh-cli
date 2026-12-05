@@ -16,6 +16,18 @@ const TARGET_DIRS: Record<string, () => string> = {
   codex: () => path.join(os.homedir(), ".codex", "skills"),
 };
 
+function resolveAutoDetectedSkillRoots(): string[] {
+  const roots = new Set<string>([TARGET_DIRS.agents()]);
+  for (const key of ["claude", "cursor", "codex"] as const) {
+    const skillRoot = TARGET_DIRS[key]();
+    const agentHome = path.dirname(skillRoot);
+    if (fs.existsSync(agentHome)) {
+      roots.add(skillRoot);
+    }
+  }
+  return Array.from(roots);
+}
+
 export function resolveBundledSkillDir(): string {
   const currentFile = fileURLToPath(import.meta.url);
   const currentDir = path.dirname(currentFile);
@@ -40,6 +52,9 @@ export function resolveBundledSkillDir(): string {
 
 export function resolveTargetSkillRoots(target: string): string[] {
   const normalized = target.trim().toLowerCase();
+  if (normalized === "auto") {
+    return resolveAutoDetectedSkillRoots();
+  }
   if (normalized === "all") {
     return Object.values(TARGET_DIRS).map((fn) => fn());
   }
@@ -73,7 +88,7 @@ export function skillHelpText(): string {
     "  remove   卸载指定目标目录中的 csh-assistant Skill",
     "",
     "参数:",
-    "  --target <agents|claude|cursor|codex|all|自定义目录>  默认 agents（~/.agents/skills）",
+    "  --target <auto|agents|claude|cursor|codex|all|自定义目录>  默认 auto（自动同步到已安装的 Agent 目录）",
     "",
     "示例:",
     "  csh skill init",
@@ -102,7 +117,7 @@ export async function runSkillCommand(ctx: CommandContext): Promise<void> {
 
   if (sub === "init") {
     const sourceDir = resolveBundledSkillDir();
-    const target = getStringFlag(ctx.args.flags, "target") || "agents";
+    const target = getStringFlag(ctx.args.flags, "target") || "auto";
     const roots = resolveTargetSkillRoots(target);
     const installed: string[] = [];
     for (const root of roots) {

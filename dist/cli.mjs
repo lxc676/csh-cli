@@ -358,7 +358,7 @@ var CshClient = class {
     const includeAuth = options.includeAuth ?? true;
     const headers = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.0",
+      "User-Agent": "chuangsanhao-cli/0.1.1",
       ...extra
     };
     if (includeAuth && this.token) {
@@ -2202,6 +2202,17 @@ var TARGET_DIRS = {
   cursor: () => path6.join(os2.homedir(), ".cursor", "skills"),
   codex: () => path6.join(os2.homedir(), ".codex", "skills")
 };
+function resolveAutoDetectedSkillRoots() {
+  const roots = /* @__PURE__ */ new Set([TARGET_DIRS.agents()]);
+  for (const key of ["claude", "cursor", "codex"]) {
+    const skillRoot = TARGET_DIRS[key]();
+    const agentHome = path6.dirname(skillRoot);
+    if (fs5.existsSync(agentHome)) {
+      roots.add(skillRoot);
+    }
+  }
+  return Array.from(roots);
+}
 function resolveBundledSkillDir() {
   const currentFile = fileURLToPath(import.meta.url);
   const currentDir = path6.dirname(currentFile);
@@ -2225,6 +2236,9 @@ function resolveBundledSkillDir() {
 }
 function resolveTargetSkillRoots(target) {
   const normalized = target.trim().toLowerCase();
+  if (normalized === "auto") {
+    return resolveAutoDetectedSkillRoots();
+  }
   if (normalized === "all") {
     return Object.values(TARGET_DIRS).map((fn) => fn());
   }
@@ -2256,7 +2270,7 @@ function skillHelpText() {
     "  remove   \u5378\u8F7D\u6307\u5B9A\u76EE\u6807\u76EE\u5F55\u4E2D\u7684 csh-assistant Skill",
     "",
     "\u53C2\u6570:",
-    "  --target <agents|claude|cursor|codex|all|\u81EA\u5B9A\u4E49\u76EE\u5F55>  \u9ED8\u8BA4 agents\uFF08~/.agents/skills\uFF09",
+    "  --target <auto|agents|claude|cursor|codex|all|\u81EA\u5B9A\u4E49\u76EE\u5F55>  \u9ED8\u8BA4 auto\uFF08\u81EA\u52A8\u540C\u6B65\u5230\u5DF2\u5B89\u88C5\u7684 Agent \u76EE\u5F55\uFF09",
     "",
     "\u793A\u4F8B:",
     "  csh skill init",
@@ -2283,7 +2297,7 @@ async function runSkillCommand(ctx) {
   }
   if (sub === "init") {
     const sourceDir = resolveBundledSkillDir();
-    const target = getStringFlag(ctx.args.flags, "target") || "agents";
+    const target = getStringFlag(ctx.args.flags, "target") || "auto";
     const roots = resolveTargetSkillRoots(target);
     const installed = [];
     for (const root of roots) {
@@ -2980,7 +2994,7 @@ ${surveyHelpText()}`, {
 }
 
 // packages/cli/src/cli.ts
-var CLI_VERSION = "0.1.0";
+var CLI_VERSION = "0.1.1";
 function rootHelpText() {
   return [
     `\u521B\u4E09\u597D CLI (csh v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,
