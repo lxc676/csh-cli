@@ -23,6 +23,15 @@ export function resolveConfigPath(): string {
   return path.join(os.homedir(), ".csh", "config.json");
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
 export function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, "");
   if (!trimmed) {
@@ -51,6 +60,19 @@ export function normalizeBaseUrl(rawUrl: string): string {
       code: "INVALID_BASE_URL",
       exitCode: EXIT_CODES.USAGE_ERROR,
     });
+  }
+  if (
+    parsed.protocol === "http:" &&
+    !isLoopbackHostname(parsed.hostname) &&
+    process.env.CSH_ALLOW_INSECURE_HTTP !== "1"
+  ) {
+    throw new CliError(
+      `为防止会话令牌明文传输，非本机地址必须使用 https://（收到：${rawUrl}）。如确需内网 HTTP 联调，请显式设置 CSH_ALLOW_INSECURE_HTTP=1。`,
+      {
+        code: "INSECURE_BASE_URL",
+        exitCode: EXIT_CODES.USAGE_ERROR,
+      },
+    );
   }
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }

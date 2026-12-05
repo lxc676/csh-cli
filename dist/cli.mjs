@@ -358,7 +358,7 @@ var CshClient = class {
     const includeAuth = options.includeAuth ?? true;
     const headers = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.1",
+      "User-Agent": "chuangsanhao-cli/0.1.2",
       ...extra
     };
     if (includeAuth && this.token) {
@@ -690,6 +690,10 @@ function resolveConfigPath() {
   }
   return path3.join(os.homedir(), ".csh", "config.json");
 }
+function isLoopbackHostname(hostname) {
+  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return normalized === "localhost" || normalized === "::1" || /^127(?:\.\d{1,3}){3}$/.test(normalized);
+}
 function normalizeBaseUrl(rawUrl) {
   const trimmed = rawUrl.trim().replace(/\/+$/, "");
   if (!trimmed) {
@@ -718,6 +722,15 @@ function normalizeBaseUrl(rawUrl) {
       code: "INVALID_BASE_URL",
       exitCode: EXIT_CODES.USAGE_ERROR
     });
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname) && process.env.CSH_ALLOW_INSECURE_HTTP !== "1") {
+    throw new CliError(
+      `\u4E3A\u9632\u6B62\u4F1A\u8BDD\u4EE4\u724C\u660E\u6587\u4F20\u8F93\uFF0C\u975E\u672C\u673A\u5730\u5740\u5FC5\u987B\u4F7F\u7528 https://\uFF08\u6536\u5230\uFF1A${rawUrl}\uFF09\u3002\u5982\u786E\u9700\u5185\u7F51 HTTP \u8054\u8C03\uFF0C\u8BF7\u663E\u5F0F\u8BBE\u7F6E CSH_ALLOW_INSECURE_HTTP=1\u3002`,
+      {
+        code: "INSECURE_BASE_URL",
+        exitCode: EXIT_CODES.USAGE_ERROR
+      }
+    );
   }
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
@@ -941,23 +954,54 @@ import readline from "node:readline";
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+function isLoopbackHost(hostname) {
+  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return normalized === "localhost" || normalized === "::1" || /^127(?:\.\d{1,3}){3}$/.test(normalized);
+}
+function validateSafeBrowserUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s|^<>!"'`]/.test(trimmed)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+  if (parsed.protocol === "https:") {
+    return parsed.toString();
+  }
+  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
+    return parsed.toString();
+  }
+  return null;
+}
 function tryOpenInBrowser(url) {
+  const safeUrl = validateSafeBrowserUrl(url);
+  if (!safeUrl) {
+    return false;
+  }
   try {
     let command;
     let args;
     if (process.platform === "darwin") {
       command = "open";
-      args = [url];
+      args = [safeUrl];
     } else if (process.platform === "win32") {
-      command = "cmd";
-      args = ["/c", "start", "", url];
+      command = "rundll32.exe";
+      args = ["url.dll,FileProtocolHandler", safeUrl];
     } else {
       command = "xdg-open";
-      args = [url];
+      args = [safeUrl];
     }
     const child = spawn(command, args, {
       detached: true,
-      stdio: "ignore"
+      stdio: "ignore",
+      shell: false
     });
     child.unref();
     return true;
@@ -1191,7 +1235,14 @@ async function runAuthCommand(ctx) {
   if (sub === "login") {
     const baseUrl = resolveLoginBaseUrl(ctx);
     const account = requireStringFlag(ctx.args.flags, "account", "\u90AE\u7BB1\u6216\u7528\u6237\u540D");
-    const password = getStringFlag(ctx.args.flags, "password") ?? process.env.CSH_PASSWORD ?? await promptSecret("\u8BF7\u8F93\u5165\u5BC6\u7801: ");
+    const cliPasswordFlag = getStringFlag(ctx.args.flags, "password");
+    if (cliPasswordFlag !== void 0) {
+      logProgress(
+        ctx.output,
+        "[\u5B89\u5168\u63D0\u793A] \u901A\u8FC7 --password \u4F20\u53C2\u53EF\u80FD\u88AB\u8BB0\u5F55\u5230\u7EC8\u7AEF\u5386\u53F2\uFF0C\u5EFA\u8BAE\u6539\u7528\u4EA4\u4E92\u8F93\u5165\u3001CSH_PASSWORD \u73AF\u5883\u53D8\u91CF\u6216\u5FAE\u4FE1\u626B\u7801\u767B\u5F55\u3002"
+      );
+    }
+    const password = cliPasswordFlag ?? process.env.CSH_PASSWORD ?? await promptSecret("\u8BF7\u8F93\u5165\u5BC6\u7801: ");
     if (!password) {
       throw new CliError("\u5BC6\u7801\u4E0D\u80FD\u4E3A\u7A7A", {
         code: "PASSWORD_REQUIRED",
@@ -1485,10 +1536,26 @@ function validateUploadDocument(filePath) {
   }
   return resolved;
 }
+function sanitizeDownloadFilename(rawName, defaultName = "download.bin") {
+  const unixified = rawName.replace(/\\/g, "/");
+  const base = path4.posix.basename(unixified).replace(/[\x00-\x1f\x7f]/g, "").trim();
+  if (!base || base === "." || base === "..") {
+    return defaultName;
+  }
+  return base;
+}
 function resolveDownloadDestination(outFlag, fallbackFilename) {
   const resolved = path4.resolve(outFlag);
   if (fs4.existsSync(resolved) && fs4.statSync(resolved).isDirectory()) {
-    return path4.join(resolved, path4.basename(fallbackFilename));
+    const safeName = sanitizeDownloadFilename(fallbackFilename);
+    const target = path4.resolve(resolved, safeName);
+    if (!target.startsWith(`${resolved}${path4.sep}`)) {
+      throw new CliError("\u4E0B\u8F7D\u6587\u4EF6\u540D\u5305\u542B\u975E\u6CD5\u8DEF\u5F84\u7247\u6BB5\uFF0C\u5DF2\u62D2\u7EDD\u5199\u5165", {
+        code: "UNSAFE_DOWNLOAD_PATH",
+        exitCode: EXIT_CODES.USAGE_ERROR
+      });
+    }
+    return target;
   }
   return resolved;
 }
@@ -2994,7 +3061,7 @@ ${surveyHelpText()}`, {
 }
 
 // packages/cli/src/cli.ts
-var CLI_VERSION = "0.1.1";
+var CLI_VERSION = "0.1.2";
 function rootHelpText() {
   return [
     `\u521B\u4E09\u597D CLI (csh v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,

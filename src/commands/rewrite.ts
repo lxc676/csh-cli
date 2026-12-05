@@ -118,13 +118,36 @@ export function validateUploadDocument(filePath: string): string {
   return resolved;
 }
 
+export function sanitizeDownloadFilename(
+  rawName: string,
+  defaultName = "download.bin",
+): string {
+  const unixified = rawName.replace(/\\/g, "/");
+  const base = path.posix
+    .basename(unixified)
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim();
+  if (!base || base === "." || base === "..") {
+    return defaultName;
+  }
+  return base;
+}
+
 export function resolveDownloadDestination(
   outFlag: string,
   fallbackFilename: string,
 ): string {
   const resolved = path.resolve(outFlag);
   if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-    return path.join(resolved, path.basename(fallbackFilename));
+    const safeName = sanitizeDownloadFilename(fallbackFilename);
+    const target = path.resolve(resolved, safeName);
+    if (!target.startsWith(`${resolved}${path.sep}`)) {
+      throw new CliError("下载文件名包含非法路径片段，已拒绝写入", {
+        code: "UNSAFE_DOWNLOAD_PATH",
+        exitCode: EXIT_CODES.USAGE_ERROR,
+      });
+    }
+    return target;
   }
   return resolved;
 }

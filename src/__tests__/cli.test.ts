@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../cli";
+import { validateSafeBrowserUrl } from "../commands/auth";
+import { sanitizeDownloadFilename } from "../commands/rewrite";
+import { normalizeBaseUrl } from "../config";
 import { EXIT_CODES } from "../errors";
 
 type RecordedRequest = {
@@ -636,5 +639,30 @@ describe("csh CLI end-to-end command flows", () => {
     expect((doctorOut.data as any).baseUrl).toBe("https://c.cpaper.top");
     expect((doctorOut.data as any).authenticated).toBe(true);
     expect((doctorOut.data as any).wallet.availableFen).toBe(1200);
+  });
+
+  it("enforces CLI security guards: safe browser URLs, Windows path sanitization, and HTTPS for non-local hosts", () => {
+    // Browser URL validation allows normal HTTPS query/percent-encoding while blocking dangerous schemes & metacharacters
+    expect(
+      validateSafeBrowserUrl(
+        "https://mp.weixin.qq.com/cgi-bin/showqrcode?ticket=gQ%2Fabc&s=1",
+      ),
+    ).toBe("https://mp.weixin.qq.com/cgi-bin/showqrcode?ticket=gQ%2Fabc&s=1");
+    expect(validateSafeBrowserUrl("http://127.0.0.1:3000/login")).toBe(
+      "http://127.0.0.1:3000/login",
+    );
+    expect(validateSafeBrowserUrl("https://example.com/?x=|whoami")).toBeNull();
+    expect(validateSafeBrowserUrl("file:///etc/passwd")).toBeNull();
+    expect(validateSafeBrowserUrl("javascript:alert(1)")).toBeNull();
+
+    // Windows backslash traversal is stripped on all platforms
+    expect(sanitizeDownloadFilename("..\\..\\evil.docx")).toBe("evil.docx");
+    expect(sanitizeDownloadFilename("../../.bashrc")).toBe(".bashrc");
+    expect(sanitizeDownloadFilename("..")).toBe("download.bin");
+
+    // Non-loopback plain HTTP is rejected by default
+    expect(() => normalizeBaseUrl("http://c.cpaper.top")).toThrow(/https/i);
+    expect(normalizeBaseUrl("http://localhost:3000")).toBe("http://localhost:3000");
+    expect(normalizeBaseUrl("https://c.cpaper.top/")).toBe("https://c.cpaper.top");
   });
 });

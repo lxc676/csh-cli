@@ -29,23 +29,61 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
+export function validateSafeBrowserUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s|^<>!"'`]/.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+  if (parsed.protocol === "https:") {
+    return parsed.toString();
+  }
+  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
+    return parsed.toString();
+  }
+  return null;
+}
+
 function tryOpenInBrowser(url: string): boolean {
+  const safeUrl = validateSafeBrowserUrl(url);
+  if (!safeUrl) {
+    return false;
+  }
   try {
     let command: string;
     let args: string[];
     if (process.platform === "darwin") {
       command = "open";
-      args = [url];
+      args = [safeUrl];
     } else if (process.platform === "win32") {
-      command = "cmd";
-      args = ["/c", "start", "", url];
+      // Avoid cmd.exe shell parsing completely to prevent metacharacter injection.
+      command = "rundll32.exe";
+      args = ["url.dll,FileProtocolHandler", safeUrl];
     } else {
       command = "xdg-open";
-      args = [url];
+      args = [safeUrl];
     }
     const child = spawn(command, args, {
       detached: true,
       stdio: "ignore",
+      shell: false,
     });
     child.unref();
     return true;
@@ -344,8 +382,15 @@ export async function runAuthCommand(ctx: CommandContext): Promise<void> {
   if (sub === "login") {
     const baseUrl = resolveLoginBaseUrl(ctx);
     const account = requireStringFlag(ctx.args.flags, "account", "邮箱或用户名");
+    const cliPasswordFlag = getStringFlag(ctx.args.flags, "password");
+    if (cliPasswordFlag !== undefined) {
+      logProgress(
+        ctx.output,
+        "[安全提示] 通过 --password 传参可能被记录到终端历史，建议改用交互输入、CSH_PASSWORD 环境变量或微信扫码登录。",
+      );
+    }
     const password =
-      getStringFlag(ctx.args.flags, "password") ??
+      cliPasswordFlag ??
       process.env.CSH_PASSWORD ??
       (await promptSecret("请输入密码: "));
     if (!password) {

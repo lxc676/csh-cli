@@ -141,7 +141,7 @@ export class CshClient {
     const includeAuth = options.includeAuth ?? true;
     const headers: Record<string, string> = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.1",
+      "User-Agent": "chuangsanhao-cli/0.1.2",
       ...extra,
     };
     if (includeAuth && this.token) {
