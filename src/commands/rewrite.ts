@@ -367,26 +367,42 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
       success?: boolean;
       data?: Record<string, unknown>;
     }>("/api/rewrite/file/quote", filePath);
+    const rawQuote = (data.data ?? data) as Record<string, unknown>;
+    const isMemberFree =
+      rawQuote.hasActiveSubscription === true || rawQuote.walletAccess === "member";
+    const servicePriceFen = Number(rawQuote.servicePriceFen ?? 0);
+    const rechargeUrl = `${client.baseUrl}/payment/wallet`;
+    const packagesUrl = `${client.baseUrl}/payment/packages`;
+    const billingGuidance = isMemberFree
+      ? "当前账号在会员时长有效期内，文本与文档降AI/降重均免费（不扣钱包）。"
+      : servicePriceFen > 0
+        ? "当前账号不在会员有效期内，本次按非会员钱包计费；如开通会员时长套餐，有效期内文本与文档降AI/降重均免费不扣钱包。"
+        : "当前任务免费，无需扣费。";
     const quote: Record<string, unknown> = {
-      ...((data.data ?? data) as Record<string, unknown>),
-      rechargeUrl: `${client.baseUrl}/payment/wallet`,
-      packagesUrl: `${client.baseUrl}/payment/packages`,
+      ...rawQuote,
+      isMemberFree,
+      billingGuidance,
+      rechargeUrl,
+      packagesUrl,
     };
     emitResult(ctx.output, quote, [
       `文件: ${String(quote.sourceName ?? path.basename(filePath))}`,
       `提取字数: ${String(quote.extractedChars ?? "-")}`,
       `计费方式: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
-      `预估费用: ${formatFenToYuan(quote.servicePriceFen)}`,
+      `预估费用: ${isMemberFree ? "¥0.00（会员时长内免费）" : formatFenToYuan(quote.servicePriceFen)}`,
+      `计费说明: ${billingGuidance}`,
       ...(quote.walletAvailableFen !== undefined
         ? [`当前钱包余额: ${formatFenToYuan(quote.walletAvailableFen)}`]
         : []),
       `余额/额度是否充足: ${quote.sufficient ? "是" : "否"}`,
       ...(!quote.sufficient
         ? [
-            `余额或额度不足，请前往官网充值：${String(quote.rechargeUrl)}`,
-            `或开通会员套餐：${String(quote.packagesUrl)}`,
+            `方案 A（按次充钱包）：${rechargeUrl}`,
+            `方案 B（开通会员时长套餐，有效期内文本/文档降AI均免费）：${packagesUrl}`,
           ]
-        : []),
+        : !isMemberFree && servicePriceFen > 0
+          ? [`提示：开通会员时长套餐后有效期内降AI免费不扣钱包 → ${packagesUrl}`]
+          : []),
     ]);
     return;
   }

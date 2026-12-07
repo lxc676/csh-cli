@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // packages/cli/src/cli.ts
-import fs8 from "node:fs";
+import fs9 from "node:fs";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/cli/src/args.ts
@@ -72,6 +72,9 @@ var BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
   "wait",
   "stdin",
   "open",
+  "check",
+  "force",
+  "no-skill-sync",
   "structure-only",
   "drafts-only",
   "no-proposal",
@@ -903,12 +906,26 @@ async function runAccountCommand(ctx) {
         exitCode: EXIT_CODES.AUTH_ERROR
       });
     }
-    emitResult(ctx.output, me, [
-      `\u7528\u6237 ID: ${String(me.id ?? "-")}`,
-      `\u540D\u79F0: ${String(me.name || me.username || "-")}`,
-      `\u90AE\u7BB1: ${String(me.email || "-")}`,
-      `\u89D2\u8272: ${String(me.role || "user")}`
-    ]);
+    const expiryRaw = me.subscriptionExpiry;
+    const expiryDate = typeof expiryRaw === "string" || expiryRaw instanceof Date ? new Date(expiryRaw) : null;
+    const hasActiveSubscription = Boolean(
+      expiryDate && !Number.isNaN(expiryDate.getTime()) && expiryDate.getTime() > Date.now()
+    );
+    emitResult(
+      ctx.output,
+      {
+        ...me,
+        hasActiveSubscription,
+        packagesUrl: `${client.baseUrl}/payment/packages`
+      },
+      [
+        `\u7528\u6237 ID: ${String(me.id ?? "-")}`,
+        `\u540D\u79F0: ${String(me.name || me.username || "-")}`,
+        `\u90AE\u7BB1: ${String(me.email || "-")}`,
+        `\u89D2\u8272: ${String(me.role || "user")}`,
+        `\u4F1A\u5458\u72B6\u6001: ${hasActiveSubscription && expiryDate ? `\u6709\u6548\uFF08\u5230\u671F ${expiryDate.toLocaleString("zh-CN")}\uFF0C\u6709\u6548\u671F\u5185\u964DAI/\u964D\u91CD\u514D\u8D39\uFF09` : `\u672A\u5F00\u901A\u6216\u5DF2\u8FC7\u671F\uFF08\u975E\u4F1A\u5458\u6309\u5343\u5B57\u6263\u94B1\u5305\uFF1B\u5F00\u901A\u4F1A\u5458\u5957\u9910\uFF1A${client.baseUrl}/payment/packages\uFF09`}`
+      ]
+    );
     return;
   }
   if (sub === "wallet") {
@@ -1736,22 +1753,31 @@ async function runRewriteCommand(ctx) {
       )
     );
     const { data } = await client.uploadFileJson("/api/rewrite/file/quote", filePath);
+    const rawQuote = data.data ?? data;
+    const isMemberFree = rawQuote.hasActiveSubscription === true || rawQuote.walletAccess === "member";
+    const servicePriceFen = Number(rawQuote.servicePriceFen ?? 0);
+    const rechargeUrl = `${client.baseUrl}/payment/wallet`;
+    const packagesUrl = `${client.baseUrl}/payment/packages`;
+    const billingGuidance = isMemberFree ? "\u5F53\u524D\u8D26\u53F7\u5728\u4F1A\u5458\u65F6\u957F\u6709\u6548\u671F\u5185\uFF0C\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u5747\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\uFF09\u3002" : servicePriceFen > 0 ? "\u5F53\u524D\u8D26\u53F7\u4E0D\u5728\u4F1A\u5458\u6709\u6548\u671F\u5185\uFF0C\u672C\u6B21\u6309\u975E\u4F1A\u5458\u94B1\u5305\u8BA1\u8D39\uFF1B\u5982\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\uFF0C\u6709\u6548\u671F\u5185\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u5747\u514D\u8D39\u4E0D\u6263\u94B1\u5305\u3002" : "\u5F53\u524D\u4EFB\u52A1\u514D\u8D39\uFF0C\u65E0\u9700\u6263\u8D39\u3002";
     const quote = {
-      ...data.data ?? data,
-      rechargeUrl: `${client.baseUrl}/payment/wallet`,
-      packagesUrl: `${client.baseUrl}/payment/packages`
+      ...rawQuote,
+      isMemberFree,
+      billingGuidance,
+      rechargeUrl,
+      packagesUrl
     };
     emitResult(ctx.output, quote, [
       `\u6587\u4EF6: ${String(quote.sourceName ?? path4.basename(filePath))}`,
       `\u63D0\u53D6\u5B57\u6570: ${String(quote.extractedChars ?? "-")}`,
       `\u8BA1\u8D39\u65B9\u5F0F: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
-      `\u9884\u4F30\u8D39\u7528: ${formatFenToYuan(quote.servicePriceFen)}`,
+      `\u9884\u4F30\u8D39\u7528: ${isMemberFree ? "\xA50.00\uFF08\u4F1A\u5458\u65F6\u957F\u5185\u514D\u8D39\uFF09" : formatFenToYuan(quote.servicePriceFen)}`,
+      `\u8BA1\u8D39\u8BF4\u660E: ${billingGuidance}`,
       ...quote.walletAvailableFen !== void 0 ? [`\u5F53\u524D\u94B1\u5305\u4F59\u989D: ${formatFenToYuan(quote.walletAvailableFen)}`] : [],
       `\u4F59\u989D/\u989D\u5EA6\u662F\u5426\u5145\u8DB3: ${quote.sufficient ? "\u662F" : "\u5426"}`,
       ...!quote.sufficient ? [
-        `\u4F59\u989D\u6216\u989D\u5EA6\u4E0D\u8DB3\uFF0C\u8BF7\u524D\u5F80\u5B98\u7F51\u5145\u503C\uFF1A${String(quote.rechargeUrl)}`,
-        `\u6216\u5F00\u901A\u4F1A\u5458\u5957\u9910\uFF1A${String(quote.packagesUrl)}`
-      ] : []
+        `\u65B9\u6848 A\uFF08\u6309\u6B21\u5145\u94B1\u5305\uFF09\uFF1A${rechargeUrl}`,
+        `\u65B9\u6848 B\uFF08\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\uFF0C\u6709\u6548\u671F\u5185\u6587\u672C/\u6587\u6863\u964DAI\u5747\u514D\u8D39\uFF09\uFF1A${packagesUrl}`
+      ] : !isMemberFree && servicePriceFen > 0 ? [`\u63D0\u793A\uFF1A\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\u540E\u6709\u6548\u671F\u5185\u964DAI\u514D\u8D39\u4E0D\u6263\u94B1\u5305 \u2192 ${packagesUrl}`] : []
     ]);
     return;
   }
@@ -2253,28 +2279,183 @@ ${detectHelpText()}`, {
 }
 
 // packages/cli/src/commands/doctor.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import os3 from "node:os";
-import path7 from "node:path";
+import path8 from "node:path";
+
+// packages/cli/src/updateCheck.ts
+import fs5 from "node:fs";
+import path6 from "node:path";
+var CLI_PACKAGE_NAME = "chuangsanhao-cli";
+var UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1e3;
+var DEFAULT_UPDATE_REGISTRIES = [
+  "https://registry.npmmirror.com",
+  "https://registry.npmjs.org"
+];
+function compareSemver(a, b) {
+  const parse = (raw) => {
+    const clean = raw.trim().replace(/^v/i, "").split("-")[0] ?? "";
+    const parts = clean.split(".").map((part) => {
+      const n = Number.parseInt(part, 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    });
+    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+  };
+  const [aMaj, aMin, aPat] = parse(a);
+  const [bMaj, bMin, bPat] = parse(b);
+  if (aMaj !== bMaj) return aMaj > bMaj ? 1 : -1;
+  if (aMin !== bMin) return aMin > bMin ? 1 : -1;
+  if (aPat !== bPat) return aPat > bPat ? 1 : -1;
+  return 0;
+}
+function resolveUpdateCachePath() {
+  return path6.join(path6.dirname(resolveConfigPath()), "update-check.json");
+}
+function readCachedUpdate(cachePath) {
+  try {
+    if (!fs5.existsSync(cachePath)) return null;
+    const raw = fs5.readFileSync(cachePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.latestVersion === "string" && typeof parsed.checkedAt === "string") {
+      return {
+        latestVersion: parsed.latestVersion,
+        registry: typeof parsed.registry === "string" ? parsed.registry : DEFAULT_UPDATE_REGISTRIES[0],
+        checkedAt: parsed.checkedAt
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function writeCachedUpdate(cachePath, data) {
+  try {
+    fs5.mkdirSync(path6.dirname(cachePath), { recursive: true, mode: 448 });
+    fs5.writeFileSync(cachePath, `${JSON.stringify(data, null, 2)}
+`, {
+      encoding: "utf8",
+      mode: 384
+    });
+  } catch {
+  }
+}
+async function fetchLatestFromRegistry(registry, fetchImpl, timeoutMs) {
+  const cleanRegistry = registry.replace(/\/+$/, "");
+  const url = `${cleanRegistry}/${CLI_PACKAGE_NAME}/latest`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(url, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      signal: controller.signal
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    if (typeof body?.version === "string" && body.version.trim()) {
+      return body.version.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkCliUpdate(options) {
+  const cachePath = options.cachePath ?? resolveUpdateCachePath();
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? 2500;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  if (!options.force && !options.registry) {
+    const cached = readCachedUpdate(cachePath);
+    if (cached) {
+      const ageMs = Date.now() - new Date(cached.checkedAt).getTime();
+      if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < UPDATE_CHECK_INTERVAL_MS) {
+        return {
+          currentVersion: options.currentVersion,
+          latestVersion: cached.latestVersion,
+          updateAvailable: compareSemver(cached.latestVersion, options.currentVersion) > 0,
+          registry: cached.registry,
+          checkedAt: cached.checkedAt,
+          fromCache: true,
+          upgradeCommand: "csh upgrade"
+        };
+      }
+    }
+  }
+  const registries = options.registry ? [options.registry] : [...DEFAULT_UPDATE_REGISTRIES];
+  for (const registry of registries) {
+    const latest = await fetchLatestFromRegistry(registry, fetchImpl, timeoutMs);
+    if (latest) {
+      writeCachedUpdate(cachePath, {
+        latestVersion: latest,
+        registry,
+        checkedAt: nowIso
+      });
+      return {
+        currentVersion: options.currentVersion,
+        latestVersion: latest,
+        updateAvailable: compareSemver(latest, options.currentVersion) > 0,
+        registry,
+        checkedAt: nowIso,
+        fromCache: false,
+        upgradeCommand: "csh upgrade"
+      };
+    }
+  }
+  return {
+    currentVersion: options.currentVersion,
+    latestVersion: null,
+    updateAvailable: false,
+    registry: null,
+    checkedAt: nowIso,
+    fromCache: false,
+    upgradeCommand: "csh upgrade"
+  };
+}
+async function maybeNotifyCliUpdate(options) {
+  if (options.quiet) return;
+  if (options.hasCustomFetch) return;
+  if (process.env.VITEST || process.env.CSH_NO_UPDATE_NOTIFIER === "1") return;
+  if (!options.commandGroup || options.commandGroup === "upgrade" || options.commandGroup === "update" || options.commandGroup === "help") {
+    return;
+  }
+  try {
+    const result = await checkCliUpdate({
+      currentVersion: options.currentVersion,
+      force: false,
+      timeoutMs: 1500
+    });
+    if (result.updateAvailable && result.latestVersion) {
+      process.stderr.write(
+        `
+[csh] \u53D1\u73B0\u65B0\u7248\u672C v${result.latestVersion}\uFF08\u5F53\u524D v${result.currentVersion}\uFF09\uFF0C\u8FD0\u884C \`csh upgrade\` \u5373\u53EF\u4E00\u952E\u66F4\u65B0 CLI \u4E0E Skill
+`
+      );
+    }
+  } catch {
+  }
+}
 
 // packages/cli/src/commands/skill.ts
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import os2 from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 import { fileURLToPath } from "node:url";
 var BUNDLED_SKILL_NAME = "csh-assistant";
 var TARGET_DIRS = {
-  agents: () => path6.join(os2.homedir(), ".agents", "skills"),
-  claude: () => path6.join(os2.homedir(), ".claude", "skills"),
-  cursor: () => path6.join(os2.homedir(), ".cursor", "skills"),
-  codex: () => path6.join(os2.homedir(), ".codex", "skills")
+  agents: () => path7.join(os2.homedir(), ".agents", "skills"),
+  claude: () => path7.join(os2.homedir(), ".claude", "skills"),
+  cursor: () => path7.join(os2.homedir(), ".cursor", "skills"),
+  codex: () => path7.join(os2.homedir(), ".codex", "skills")
 };
 function resolveAutoDetectedSkillRoots() {
   const roots = /* @__PURE__ */ new Set([TARGET_DIRS.agents()]);
   for (const key of ["claude", "cursor", "codex"]) {
     const skillRoot = TARGET_DIRS[key]();
-    const agentHome = path6.dirname(skillRoot);
-    if (fs5.existsSync(agentHome)) {
+    const agentHome = path7.dirname(skillRoot);
+    if (fs6.existsSync(agentHome)) {
       roots.add(skillRoot);
     }
   }
@@ -2282,14 +2463,14 @@ function resolveAutoDetectedSkillRoots() {
 }
 function resolveBundledSkillDir() {
   const currentFile = fileURLToPath(import.meta.url);
-  const currentDir = path6.dirname(currentFile);
+  const currentDir = path7.dirname(currentFile);
   const candidates = [
-    path6.resolve(currentDir, "..", "skills", BUNDLED_SKILL_NAME),
-    path6.resolve(currentDir, "..", "..", "skills", BUNDLED_SKILL_NAME),
-    path6.resolve(process.cwd(), "packages", "cli", "skills", BUNDLED_SKILL_NAME)
+    path7.resolve(currentDir, "..", "skills", BUNDLED_SKILL_NAME),
+    path7.resolve(currentDir, "..", "..", "skills", BUNDLED_SKILL_NAME),
+    path7.resolve(process.cwd(), "packages", "cli", "skills", BUNDLED_SKILL_NAME)
   ];
   for (const candidate of candidates) {
-    if (fs5.existsSync(path6.join(candidate, "SKILL.md"))) {
+    if (fs6.existsSync(path7.join(candidate, "SKILL.md"))) {
       return candidate;
     }
   }
@@ -2312,17 +2493,17 @@ function resolveTargetSkillRoots(target) {
   if (normalized in TARGET_DIRS) {
     return [TARGET_DIRS[normalized]()];
   }
-  return [path6.resolve(target)];
+  return [path7.resolve(target)];
 }
 function copyDirectoryRecursive(src, dest) {
-  fs5.mkdirSync(dest, { recursive: true });
-  for (const entry of fs5.readdirSync(src, { withFileTypes: true })) {
-    const srcPath = path6.join(src, entry.name);
-    const destPath = path6.join(dest, entry.name);
+  fs6.mkdirSync(dest, { recursive: true });
+  for (const entry of fs6.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path7.join(src, entry.name);
+    const destPath = path7.join(dest, entry.name);
     if (entry.isDirectory()) {
       copyDirectoryRecursive(srcPath, destPath);
     } else if (entry.isFile()) {
-      fs5.copyFileSync(srcPath, destPath);
+      fs6.copyFileSync(srcPath, destPath);
     }
   }
 }
@@ -2354,7 +2535,7 @@ async function runSkillCommand(ctx) {
   }
   if (sub === "path") {
     const sourceDir = resolveBundledSkillDir();
-    const skillMdPath = path6.join(sourceDir, "SKILL.md");
+    const skillMdPath = path7.join(sourceDir, "SKILL.md");
     emitResult(
       ctx.output,
       { skillName: BUNDLED_SKILL_NAME, dir: sourceDir, skillMdPath },
@@ -2368,8 +2549,8 @@ async function runSkillCommand(ctx) {
     const roots = resolveTargetSkillRoots(target);
     const installed = [];
     for (const root of roots) {
-      const dest = path6.join(root, BUNDLED_SKILL_NAME);
-      fs5.rmSync(dest, { recursive: true, force: true });
+      const dest = path7.join(root, BUNDLED_SKILL_NAME);
+      fs6.rmSync(dest, { recursive: true, force: true });
       copyDirectoryRecursive(sourceDir, dest);
       installed.push(dest);
     }
@@ -2386,8 +2567,8 @@ async function runSkillCommand(ctx) {
   }
   if (sub === "status") {
     const checks = Object.entries(TARGET_DIRS).map(([name, getRoot]) => {
-      const dir = path6.join(getRoot(), BUNDLED_SKILL_NAME);
-      const installed = fs5.existsSync(path6.join(dir, "SKILL.md"));
+      const dir = path7.join(getRoot(), BUNDLED_SKILL_NAME);
+      const installed = fs6.existsSync(path7.join(dir, "SKILL.md"));
       return { target: name, dir, installed };
     });
     emitResult(
@@ -2404,9 +2585,9 @@ async function runSkillCommand(ctx) {
     const roots = resolveTargetSkillRoots(target);
     const removed = [];
     for (const root of roots) {
-      const dest = path6.join(root, BUNDLED_SKILL_NAME);
-      if (fs5.existsSync(dest)) {
-        fs5.rmSync(dest, { recursive: true, force: true });
+      const dest = path7.join(root, BUNDLED_SKILL_NAME);
+      if (fs6.existsSync(dest)) {
+        fs6.rmSync(dest, { recursive: true, force: true });
         removed.push(dest);
       }
     }
@@ -2439,7 +2620,7 @@ async function runDoctorCommand(ctx, cliVersion) {
     token: ctx.tokenOverride
   });
   const configPath = resolveConfigPath();
-  const configExists = fs6.existsSync(configPath);
+  const configExists = fs7.existsSync(configPath);
   const links = buildRechargeLinks(conn.baseUrl);
   const client = new CshClient({
     baseUrl: conn.baseUrl,
@@ -2480,16 +2661,25 @@ async function runDoctorCommand(ctx, cliVersion) {
     bundledSkillDir = null;
   }
   const skillTargets = [
-    { name: "agents", dir: path7.join(os3.homedir(), ".agents", "skills", BUNDLED_SKILL_NAME) },
-    { name: "claude", dir: path7.join(os3.homedir(), ".claude", "skills", BUNDLED_SKILL_NAME) },
-    { name: "cursor", dir: path7.join(os3.homedir(), ".cursor", "skills", BUNDLED_SKILL_NAME) },
-    { name: "codex", dir: path7.join(os3.homedir(), ".codex", "skills", BUNDLED_SKILL_NAME) }
+    { name: "agents", dir: path8.join(os3.homedir(), ".agents", "skills", BUNDLED_SKILL_NAME) },
+    { name: "claude", dir: path8.join(os3.homedir(), ".claude", "skills", BUNDLED_SKILL_NAME) },
+    { name: "cursor", dir: path8.join(os3.homedir(), ".cursor", "skills", BUNDLED_SKILL_NAME) },
+    { name: "codex", dir: path8.join(os3.homedir(), ".codex", "skills", BUNDLED_SKILL_NAME) }
   ].map((item) => ({
     ...item,
-    installed: fs6.existsSync(path7.join(item.dir, "SKILL.md"))
+    installed: fs7.existsSync(path8.join(item.dir, "SKILL.md"))
   }));
+  const updateInfo = await checkCliUpdate({
+    currentVersion: cliVersion,
+    force: true,
+    fetchImpl: ctx.fetchImpl,
+    timeoutMs: 3e3
+  });
   const report = {
     cliVersion,
+    latestVersion: updateInfo.latestVersion,
+    updateAvailable: updateInfo.updateAvailable,
+    upgradeCommand: updateInfo.upgradeCommand,
     nodeVersion: process.version,
     defaultBaseUrl: DEFAULT_BASE_URL,
     baseUrl: conn.baseUrl,
@@ -2506,7 +2696,7 @@ async function runDoctorCommand(ctx, cliVersion) {
     skillTargets
   };
   const lines = [
-    `CLI \u7248\u672C: v${cliVersion} (Node ${process.version})`,
+    `CLI \u7248\u672C: v${cliVersion} (Node ${process.version})${updateInfo.updateAvailable && updateInfo.latestVersion ? ` \u2192 \u53D1\u73B0\u65B0\u7248\u672C v${updateInfo.latestVersion}\uFF08\u8FD0\u884C \`csh upgrade\` \u4E00\u952E\u66F4\u65B0\uFF09` : updateInfo.latestVersion ? "\uFF08\u5DF2\u662F\u6700\u65B0\uFF09" : ""}`,
     `\u76EE\u6807\u5B98\u7F51: ${conn.baseUrl}`,
     `\u914D\u7F6E\u6587\u4EF6: ${configPath}\uFF08${configExists ? "\u5DF2\u5B58\u5728" : "\u672A\u521B\u5EFA"}\uFF09`,
     `\u5B98\u7F51\u8FDE\u901A\u6027: ${reachable ? "\u6B63\u5E38" : `\u5931\u8D25\uFF08${connectivityError ?? "\u4E0D\u53EF\u8FBE"}\uFF09`}`,
@@ -2521,8 +2711,8 @@ async function runDoctorCommand(ctx, cliVersion) {
 
 // packages/cli/src/commands/survey.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-import fs7 from "node:fs";
-import path8 from "node:path";
+import fs8 from "node:fs";
+import path9 from "node:path";
 function createAuthedClient4(ctx) {
   const conn = resolveRuntimeConnection({
     baseUrl: ctx.baseUrlOverride,
@@ -2668,15 +2858,15 @@ async function runSurveyCommand(ctx) {
     }
     case "import-html": {
       const filePath = requireStringFlag(ctx.args.flags, "file", "HTML \u6587\u4EF6\u8DEF\u5F84");
-      const resolved = path8.resolve(filePath);
-      if (!fs7.existsSync(resolved)) {
+      const resolved = path9.resolve(filePath);
+      if (!fs8.existsSync(resolved)) {
         throw new CliError(`HTML \u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A${resolved}`, {
           code: "FILE_NOT_FOUND",
           exitCode: EXIT_CODES.USAGE_ERROR
         });
       }
-      const html = fs7.readFileSync(resolved, "utf8");
-      const sourceName = getStringFlag(ctx.args.flags, "source-name") || path8.basename(resolved);
+      const html = fs8.readFileSync(resolved, "utf8");
+      const sourceName = getStringFlag(ctx.args.flags, "source-name") || path9.basename(resolved);
       const { data } = await client.requestJson("/api/v1/surveys/import-html", {
         method: "POST",
         body: { html, sourceName },
@@ -3060,8 +3250,150 @@ ${surveyHelpText()}`, {
   }
 }
 
+// packages/cli/src/commands/upgrade.ts
+import { spawnSync } from "node:child_process";
+function upgradeHelpText() {
+  return [
+    "\u7528\u6CD5: csh upgrade [options]   (\u522B\u540D: csh update)",
+    "",
+    "\u68C0\u67E5\u5E76\u4E00\u952E\u5347\u7EA7 chuangsanhao-cli \u5230\u6700\u65B0\u7248\u672C\uFF0C\u540C\u65F6\u81EA\u52A8\u540C\u6B65\u5185\u7F6E csh-assistant Skill\u3002",
+    "",
+    "\u9009\u9879:",
+    "  --check               \u4EC5\u68C0\u67E5\u662F\u5426\u6709\u65B0\u7248\u672C\uFF0C\u4E0D\u6267\u884C\u5B89\u88C5",
+    "  --force               \u5373\u4F7F\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\uFF0C\u4E5F\u5F3A\u5236\u91CD\u65B0\u5B89\u88C5\u5E76\u540C\u6B65 Skill",
+    "  --registry <url>      \u6307\u5B9A npm \u955C\u50CF\u6E90\uFF08\u9ED8\u8BA4\u4F18\u5148\u56FD\u5185 npmmirror\uFF0C\u5931\u8D25\u81EA\u52A8\u56DE\u9000 npmjs\uFF09",
+    "  --no-skill-sync       \u4EC5\u5347\u7EA7 CLI\uFF0C\u4E0D\u81EA\u52A8\u5237\u65B0\u672C\u673A Agent Skill \u76EE\u5F55",
+    "  --json                \u8F93\u51FA\u7ED3\u6784\u5316 JSON",
+    "",
+    "\u793A\u4F8B:",
+    "  csh upgrade --check --json",
+    "  csh upgrade",
+    "  csh upgrade --registry https://registry.npmjs.org"
+  ].join("\n");
+}
+function runNpmGlobalInstall(registry) {
+  const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+  const res = spawnSync(
+    npmBin,
+    ["install", "-g", `${CLI_PACKAGE_NAME}@latest`, `--registry=${registry}`],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    }
+  );
+  return {
+    ok: res.status === 0,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? ""
+  };
+}
+function runPostUpgradeSkillSync() {
+  const cshBin = process.platform === "win32" ? "csh.cmd" : "csh";
+  const res = spawnSync(cshBin, ["skill", "init", "--target", "auto", "--quiet"], {
+    encoding: "utf8",
+    stdio: "ignore"
+  });
+  return res.status === 0;
+}
+async function runUpgradeCommand(ctx, cliVersion) {
+  const checkOnly = getBooleanFlag(ctx.args.flags, "check");
+  const force = getBooleanFlag(ctx.args.flags, "force");
+  const skipSkillSync = getBooleanFlag(ctx.args.flags, "no-skill-sync");
+  const customRegistry = getStringFlag(ctx.args.flags, "registry");
+  logProgress(ctx.output, "\u6B63\u5728\u68C0\u67E5 chuangsanhao-cli \u6700\u65B0\u7248\u672C...");
+  const status = await checkCliUpdate({
+    currentVersion: cliVersion,
+    force: true,
+    registry: customRegistry,
+    fetchImpl: ctx.fetchImpl,
+    timeoutMs: 6e3
+  });
+  if (checkOnly) {
+    const lines = status.latestVersion ? status.updateAvailable ? [
+      `\u53D1\u73B0\u65B0\u7248\u672C: v${status.latestVersion}\uFF08\u5F53\u524D v${status.currentVersion}\uFF09`,
+      `\u66F4\u65B0\u6E90: ${status.registry ?? "-"}`,
+      "\u6267\u884C `csh upgrade` \u5373\u53EF\u4E00\u952E\u5347\u7EA7 CLI \u5E76\u540C\u6B65\u6700\u65B0 Skill\u3002"
+    ] : [
+      `\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C: v${status.currentVersion}\uFF08\u8FDC\u7AEF v${status.latestVersion}\uFF09`
+    ] : [
+      `\u5F53\u524D\u7248\u672C: v${status.currentVersion}`,
+      "\u6682\u65F6\u65E0\u6CD5\u8FDE\u63A5 npm \u6E90\u83B7\u53D6\u6700\u65B0\u7248\u672C\u53F7\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u6216\u624B\u52A8\u6307\u5B9A --registry\u3002"
+    ];
+    emitResult(ctx.output, status, lines);
+    return;
+  }
+  if (!force && status.latestVersion && !status.updateAvailable) {
+    emitResult(
+      ctx.output,
+      {
+        ...status,
+        upgraded: false,
+        skillSynced: false
+      },
+      [
+        `\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C v${status.currentVersion}\uFF0C\u65E0\u9700\u5347\u7EA7\u3002`,
+        "\u5982\u9700\u91CD\u65B0\u540C\u6B65\u5185\u7F6E Skill\uFF0C\u53EF\u8FD0\u884C `csh skill init` \u6216 `csh upgrade --force`\u3002"
+      ]
+    );
+    return;
+  }
+  const registriesToTry = customRegistry ? [customRegistry] : status.registry ? [
+    status.registry,
+    ...DEFAULT_UPDATE_REGISTRIES.filter((r) => r !== status.registry)
+  ] : [...DEFAULT_UPDATE_REGISTRIES];
+  let installedRegistry = null;
+  let lastError = "";
+  for (const registry of registriesToTry) {
+    logProgress(ctx.output, `\u6B63\u5728\u901A\u8FC7 ${registry} \u5B89\u88C5 ${CLI_PACKAGE_NAME}@latest ...`);
+    const res = runNpmGlobalInstall(registry);
+    if (res.ok) {
+      installedRegistry = registry;
+      break;
+    }
+    lastError = (res.stderr || res.stdout || "").trim();
+  }
+  if (!installedRegistry) {
+    const manualCmd = `npm i -g ${CLI_PACKAGE_NAME}@latest --registry=${registriesToTry[0]} && csh skill init`;
+    throw new CliError(
+      `\u81EA\u52A8\u5347\u7EA7\u5931\u8D25\uFF0C\u53EF\u80FD\u662F\u5168\u5C40\u76EE\u5F55\u6743\u9650\u4E0D\u8DB3\u6216\u7F51\u7EDC\u6CE2\u52A8\u3002\u8BF7\u624B\u52A8\u6267\u884C\uFF1A
+  ${manualCmd}${lastError ? `
+
+\u9519\u8BEF\u8BE6\u60C5\uFF1A${lastError.slice(0, 400)}` : ""}`,
+      {
+        code: "UPGRADE_FAILED",
+        exitCode: EXIT_CODES.GENERAL_ERROR,
+        details: {
+          currentVersion: cliVersion,
+          latestVersion: status.latestVersion,
+          manualCommand: manualCmd
+        }
+      }
+    );
+  }
+  let skillSynced = false;
+  if (!skipSkillSync) {
+    logProgress(ctx.output, "\u6B63\u5728\u540C\u6B65\u6700\u65B0\u5185\u7F6E Skill \u5230\u5DF2\u5B89\u88C5\u7684 AI Agent \u76EE\u5F55...");
+    skillSynced = runPostUpgradeSkillSync();
+  }
+  const targetVersion = status.latestVersion ?? "latest";
+  emitResult(
+    ctx.output,
+    {
+      upgraded: true,
+      fromVersion: cliVersion,
+      toVersion: targetVersion,
+      registry: installedRegistry,
+      skillSynced
+    },
+    [
+      `\u5347\u7EA7\u5B8C\u6210\uFF1Av${cliVersion} -> v${targetVersion}\uFF08\u6765\u6E90\uFF1A${installedRegistry}\uFF09`,
+      skillSynced ? "\u5185\u7F6E Skill (csh-assistant) \u5DF2\u540C\u6B65\u66F4\u65B0\u5230\u672C\u673A AI Agent \u76EE\u5F55\u3002" : "\u63D0\u793A\uFF1A\u53EF\u8FD0\u884C `csh skill init` \u786E\u8BA4\u672C\u673A AI Agent Skill \u5DF2\u540C\u6B65\u3002"
+    ]
+  );
+}
+
 // packages/cli/src/cli.ts
-var CLI_VERSION = "0.1.2";
+var CLI_VERSION = "0.1.3";
 function rootHelpText() {
   return [
     `\u521B\u4E09\u597D CLI (csh v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,
@@ -3075,7 +3407,8 @@ function rootHelpText() {
     "  detect     \u67E5AI / AIGC \u68C0\u6D4B\uFF08\u6587\u672C\u4E0E\u6587\u6863\u68C0\u6D4B\u3001\u62A5\u544A\u4E0B\u8F7D\uFF09",
     "  survey     \u95EE\u5377\u5DE5\u5177\uFF08\u5BFC\u5165\u89E3\u6790\u3001\u8BCA\u65AD\u3001AI\u751F\u6210/\u5B9A\u5236\u3001\u62A5\u4EF7\u4E0B\u5355\u3001\u7B54\u5377\u5BFC\u51FA\uFF09",
     "  skill      \u4E00\u952E\u5B89\u88C5\u6216\u7BA1\u7406\u5185\u7F6E AI Agent Skill\uFF08csh-assistant\uFF09",
-    "  doctor     \u4E00\u952E\u8BCA\u65AD\u7F51\u7EDC\u8FDE\u901A\u6027\u3001\u767B\u5F55\u6001\u3001\u4F59\u989D\u4E0E Skill \u72B6\u6001",
+    "  doctor     \u4E00\u952E\u8BCA\u65AD\u7F51\u7EDC\u8FDE\u901A\u6027\u3001\u767B\u5F55\u6001\u3001\u4F59\u989D\u3001\u7248\u672C\u4E0E Skill \u72B6\u6001",
+    "  upgrade    \u68C0\u67E5\u5E76\u4E00\u952E\u5347\u7EA7 CLI \u5230\u6700\u65B0\u7248\u672C\uFF08\u540C\u65F6\u540C\u6B65\u5185\u7F6E Skill\uFF09",
     "",
     "\u5168\u5C40\u9009\u9879:",
     "  --json                 \u4EE5\u7ED3\u6784\u5316 JSON \u8F93\u51FA\u5230 stdout\uFF08\u63A8\u8350 AI Agent \u4F7F\u7528\uFF09",
@@ -3116,7 +3449,9 @@ async function runCli(argv, options = {}) {
         detect: detectHelpText,
         survey: surveyHelpText,
         skill: skillHelpText,
-        doctor: doctorHelpText
+        doctor: doctorHelpText,
+        upgrade: upgradeHelpText,
+        update: upgradeHelpText
       };
       const targetGroup = group === "help" ? args.positionals[1] : group;
       const text = targetGroup && targetGroup in helpByGroup ? helpByGroup[targetGroup]() : rootHelpText();
@@ -3131,34 +3466,46 @@ async function runCli(argv, options = {}) {
       tokenOverride: getStringFlag(args.flags, "token"),
       fetchImpl: options.fetchImpl
     };
+    let exitCode = EXIT_CODES.OK;
     switch (group) {
       case "auth":
         await runAuthCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "account":
         await runAccountCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "rewrite":
         await runRewriteCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "detect":
         await runDetectCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "survey":
         await runSurveyCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "skill":
         await runSkillCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "doctor":
         await runDoctorCommand(ctx, CLI_VERSION);
-        return EXIT_CODES.OK;
+        break;
+      case "upgrade":
+      case "update":
+        await runUpgradeCommand(ctx, CLI_VERSION);
+        break;
       default:
         throw new CliError(`\u672A\u77E5\u547D\u4EE4\u7EC4 "${group}"\uFF0C\u8BF7\u8FD0\u884C \`csh --help\` \u67E5\u770B\u7528\u6CD5`, {
           code: "UNKNOWN_COMMAND",
           exitCode: EXIT_CODES.USAGE_ERROR
         });
     }
+    await maybeNotifyCliUpdate({
+      currentVersion: CLI_VERSION,
+      quiet: output.quiet,
+      commandGroup: group,
+      hasCustomFetch: Boolean(options.fetchImpl)
+    });
+    return exitCode;
   } catch (error) {
     return emitError(output, error);
   }
@@ -3166,7 +3513,7 @@ async function runCli(argv, options = {}) {
 function isDirectCliExecution() {
   if (!process.argv[1]) return false;
   try {
-    return fs8.realpathSync(fileURLToPath2(import.meta.url)) === fs8.realpathSync(process.argv[1]);
+    return fs9.realpathSync(fileURLToPath2(import.meta.url)) === fs9.realpathSync(process.argv[1]);
   } catch {
     return fileURLToPath2(import.meta.url) === process.argv[1];
   }

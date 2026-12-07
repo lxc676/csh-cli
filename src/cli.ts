@@ -8,11 +8,13 @@ import { doctorHelpText, runDoctorCommand } from "./commands/doctor";
 import { rewriteHelpText, runRewriteCommand } from "./commands/rewrite";
 import { runSkillCommand, skillHelpText } from "./commands/skill";
 import { runSurveyCommand, surveyHelpText } from "./commands/survey";
+import { runUpgradeCommand, upgradeHelpText } from "./commands/upgrade";
 import { DEFAULT_BASE_URL } from "./config";
 import { CliError, EXIT_CODES } from "./errors";
 import { emitError, type OutputContext } from "./format";
+import { maybeNotifyCliUpdate } from "./updateCheck";
 
-export const CLI_VERSION = "0.1.2";
+export const CLI_VERSION = "0.1.3";
 
 export function rootHelpText(): string {
   return [
@@ -27,7 +29,8 @@ export function rootHelpText(): string {
     "  detect     查AI / AIGC 检测（文本与文档检测、报告下载）",
     "  survey     问卷工具（导入解析、诊断、AI生成/定制、报价下单、答卷导出）",
     "  skill      一键安装或管理内置 AI Agent Skill（csh-assistant）",
-    "  doctor     一键诊断网络连通性、登录态、余额与 Skill 状态",
+    "  doctor     一键诊断网络连通性、登录态、余额、版本与 Skill 状态",
+    "  upgrade    检查并一键升级 CLI 到最新版本（同时同步内置 Skill）",
     "",
     "全局选项:",
     "  --json                 以结构化 JSON 输出到 stdout（推荐 AI Agent 使用）",
@@ -74,6 +77,8 @@ export async function runCli(
         survey: surveyHelpText,
         skill: skillHelpText,
         doctor: doctorHelpText,
+        upgrade: upgradeHelpText,
+        update: upgradeHelpText,
       };
       const targetGroup =
         group === "help" ? args.positionals[1] : group;
@@ -93,34 +98,46 @@ export async function runCli(
       fetchImpl: options.fetchImpl,
     };
 
+    let exitCode = EXIT_CODES.OK;
     switch (group) {
       case "auth":
         await runAuthCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "account":
         await runAccountCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "rewrite":
         await runRewriteCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "detect":
         await runDetectCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "survey":
         await runSurveyCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "skill":
         await runSkillCommand(ctx);
-        return EXIT_CODES.OK;
+        break;
       case "doctor":
         await runDoctorCommand(ctx, CLI_VERSION);
-        return EXIT_CODES.OK;
+        break;
+      case "upgrade":
+      case "update":
+        await runUpgradeCommand(ctx, CLI_VERSION);
+        break;
       default:
         throw new CliError(`未知命令组 "${group}"，请运行 \`csh --help\` 查看用法`, {
           code: "UNKNOWN_COMMAND",
           exitCode: EXIT_CODES.USAGE_ERROR,
         });
     }
+    await maybeNotifyCliUpdate({
+      currentVersion: CLI_VERSION,
+      quiet: output.quiet,
+      commandGroup: group,
+      hasCustomFetch: Boolean(options.fetchImpl),
+    });
+    return exitCode;
   } catch (error) {
     return emitError(output, error);
   }

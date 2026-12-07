@@ -9,6 +9,7 @@ import {
 } from "../config";
 import { buildRechargeLinks } from "../errors";
 import { emitResult, formatFenToYuan } from "../format";
+import { checkCliUpdate } from "../updateCheck";
 import type { CommandContext } from "./auth";
 import { BUNDLED_SKILL_NAME, resolveBundledSkillDir } from "./skill";
 
@@ -92,8 +93,18 @@ export async function runDoctorCommand(
     installed: fs.existsSync(path.join(item.dir, "SKILL.md")),
   }));
 
+  const updateInfo = await checkCliUpdate({
+    currentVersion: cliVersion,
+    force: true,
+    fetchImpl: ctx.fetchImpl,
+    timeoutMs: 3_000,
+  });
+
   const report = {
     cliVersion,
+    latestVersion: updateInfo.latestVersion,
+    updateAvailable: updateInfo.updateAvailable,
+    upgradeCommand: updateInfo.upgradeCommand,
     nodeVersion: process.version,
     defaultBaseUrl: DEFAULT_BASE_URL,
     baseUrl: conn.baseUrl,
@@ -111,7 +122,13 @@ export async function runDoctorCommand(
   };
 
   const lines = [
-    `CLI 版本: v${cliVersion} (Node ${process.version})`,
+    `CLI 版本: v${cliVersion} (Node ${process.version})${
+      updateInfo.updateAvailable && updateInfo.latestVersion
+        ? ` → 发现新版本 v${updateInfo.latestVersion}（运行 \`csh upgrade\` 一键更新）`
+        : updateInfo.latestVersion
+          ? "（已是最新）"
+          : ""
+    }`,
     `目标官网: ${conn.baseUrl}`,
     `配置文件: ${configPath}（${configExists ? "已存在" : "未创建"}）`,
     `官网连通性: ${reachable ? "正常" : `失败（${connectivityError ?? "不可达"}）`}`,

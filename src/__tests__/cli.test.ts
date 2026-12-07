@@ -7,6 +7,7 @@ import { validateSafeBrowserUrl } from "../commands/auth";
 import { sanitizeDownloadFilename } from "../commands/rewrite";
 import { normalizeBaseUrl } from "../config";
 import { EXIT_CODES } from "../errors";
+import { compareSemver } from "../updateCheck";
 
 type RecordedRequest = {
   url: string;
@@ -664,5 +665,95 @@ describe("csh CLI end-to-end command flows", () => {
     expect(() => normalizeBaseUrl("http://c.cpaper.top")).toThrow(/https/i);
     expect(normalizeBaseUrl("http://localhost:3000")).toBe("http://localhost:3000");
     expect(normalizeBaseUrl("https://c.cpaper.top/")).toBe("https://c.cpaper.top");
+  });
+
+  it("checks CLI updates via `upgrade --check`, reports membership guidance on `file-quote`, and exposes membership in `account me`", async () => {
+    expect(compareSemver("0.1.3", "0.1.2")).toBe(1);
+    expect(compareSemver("0.1.3", "0.1.3")).toBe(0);
+    expect(compareSemver("0.1.2", "0.2.0")).toBe(-1);
+
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ baseUrl: "https://c.cpaper.top", token: "tok" }),
+      "utf8",
+    );
+
+    const mock = createMockFetch((req) => {
+      if (req.url.endsWith("/chuangsanhao-cli/latest")) {
+        return makeJsonResponse({ version: "0.2.0" });
+      }
+      if (req.url === "https://c.cpaper.top/api/rewrite/file/quote") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            sourceName: "thesis.txt",
+            extractedChars: 36857,
+            hasActiveSubscription: false,
+            walletAccess: "wallet",
+            servicePriceFen: 740,
+            walletAvailableFen: 400,
+            sufficient: false,
+            billingLabel: "¥0.20/千字 · 预计 ¥7.40",
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/trpc/auth.me") {
+        return makeJsonResponse({
+          result: {
+            data: {
+              json: {
+                id: 9,
+                name: "Student",
+                email: "stu@example.com",
+                role: "user",
+                subscriptionExpiry: null,
+              },
+            },
+          },
+        });
+      }
+      return makeJsonResponse({ error: "not found" }, { status: 404 });
+    });
+
+    // 1) `csh upgrade --check --json` detects newer npm version
+    const checkCode = await runCli(["upgrade", "--check", "--json"], {
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(checkCode).toBe(EXIT_CODES.OK);
+    const checkOut = readJsonStdout();
+    expect((checkOut.data as any).latestVersion).toBe("0.2.0");
+    expect((checkOut.data as any).updateAvailable).toBe(true);
+    expect((checkOut.data as any).upgradeCommand).toBe("csh upgrade");
+
+    // 2) `csh rewrite file-quote --json` explains member-free vs wallet billing with both links
+    stdoutChunks = [];
+    const txtPath = path.join(tempDir, "thesis.txt");
+    fs.writeFileSync(txtPath, "这是一篇测试学术论文内容。".repeat(20), "utf8");
+    const quoteCode = await runCli(
+      ["rewrite", "file-quote", "--file", txtPath, "--json"],
+      { fetchImpl: mock.fetchImpl },
+    );
+    expect(quoteCode).toBe(EXIT_CODES.OK);
+    const quoteOut = readJsonStdout();
+    expect((quoteOut.data as any).isMemberFree).toBe(false);
+    expect((quoteOut.data as any).billingGuidance).toContain("会员时长套餐");
+    expect((quoteOut.data as any).rechargeUrl).toBe(
+      "https://c.cpaper.top/payment/wallet",
+    );
+    expect((quoteOut.data as any).packagesUrl).toBe(
+      "https://c.cpaper.top/payment/packages",
+    );
+
+    // 3) `csh account me --json` surfaces membership status
+    stdoutChunks = [];
+    const meCode = await runCli(["account", "me", "--json"], {
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(meCode).toBe(EXIT_CODES.OK);
+    const meOut = readJsonStdout();
+    expect((meOut.data as any).hasActiveSubscription).toBe(false);
+    expect((meOut.data as any).packagesUrl).toBe(
+      "https://c.cpaper.top/payment/packages",
+    );
   });
 });

@@ -52,12 +52,33 @@ export async function runAccountCommand(ctx: CommandContext): Promise<void> {
         exitCode: EXIT_CODES.AUTH_ERROR,
       });
     }
-    emitResult(ctx.output, me, [
-      `用户 ID: ${String(me.id ?? "-")}`,
-      `名称: ${String(me.name || me.username || "-")}`,
-      `邮箱: ${String(me.email || "-")}`,
-      `角色: ${String(me.role || "user")}`,
-    ]);
+    const expiryRaw = me.subscriptionExpiry;
+    const expiryDate =
+      typeof expiryRaw === "string" || expiryRaw instanceof Date
+        ? new Date(expiryRaw)
+        : null;
+    const hasActiveSubscription = Boolean(
+      expiryDate && !Number.isNaN(expiryDate.getTime()) && expiryDate.getTime() > Date.now(),
+    );
+    emitResult(
+      ctx.output,
+      {
+        ...me,
+        hasActiveSubscription,
+        packagesUrl: `${client.baseUrl}/payment/packages`,
+      },
+      [
+        `用户 ID: ${String(me.id ?? "-")}`,
+        `名称: ${String(me.name || me.username || "-")}`,
+        `邮箱: ${String(me.email || "-")}`,
+        `角色: ${String(me.role || "user")}`,
+        `会员状态: ${
+          hasActiveSubscription && expiryDate
+            ? `有效（到期 ${expiryDate.toLocaleString("zh-CN")}，有效期内降AI/降重免费）`
+            : `未开通或已过期（非会员按千字扣钱包；开通会员套餐：${client.baseUrl}/payment/packages）`
+        }`,
+      ],
+    );
     return;
   }
 

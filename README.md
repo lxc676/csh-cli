@@ -157,7 +157,9 @@ csh auth qr-login --open                   # 微信扫码登录
 csh auth qr-create --json                  # 仅获取二维码链接与 loginToken（供 Agent 展示）
 csh auth qr-wait --token <loginToken>      # 等待扫码确认
 csh auth status --json                     # 查看当前登录态
-csh doctor --json                          # 一键诊断环境、连通性与 Skill 状态
+csh doctor --json                          # 一键诊断环境、连通性、版本与 Skill 状态
+csh upgrade --check --json                 # 检查是否有新版本 CLI 与 Skill
+csh upgrade                                # 一键升级 CLI 到最新版并同步 Skill
 
 # 2. 查AI（AIGC 检测）
 csh detect text --platform cnki --lang zh --text "待检测学术段落..." --json
@@ -213,6 +215,7 @@ csh survey export --order-id <orderId> --format csv --out ./answers.csv
 | `CSH_BASE_URL` | 覆盖服务端点地址（支持官网、分站或本地环境） | `https://c.cpaper.top` |
 | `CSH_TOKEN` | 直接注入会话令牌（CI / 无状态容器场景） | 读取 `~/.csh/config.json` |
 | `CSH_CONFIG_PATH` | 自定义配置文件保存路径 | `~/.csh/config.json` |
+| `CSH_NO_UPDATE_NOTIFIER` | 设为 `1` 可关闭每 12 小时一次的自动版本更新提醒 | 未设置（开启） |
 
 ---
 
