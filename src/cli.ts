@@ -14,11 +14,11 @@ import { CliError, EXIT_CODES } from "./errors";
 import { emitError, type OutputContext } from "./format";
 import { maybeNotifyCliUpdate } from "./updateCheck";
 
-export const CLI_VERSION = "0.1.3";
+export const CLI_VERSION = "0.1.4";
 
 export function rootHelpText(): string {
   return [
-    `创三好 CLI (csh v${CLI_VERSION}) — 降AI / 降重 / 查AI / 问卷工具`,
+    `创三好 CLI (csh / chuangsanhao-cli v${CLI_VERSION}) — 降AI / 降重 / 查AI / 问卷工具`,
     "",
     "用法: csh <group> <subcommand> [options]",
     "",
@@ -69,7 +69,7 @@ export async function runCli(
     const group = args.positionals[0];
     const wantsHelp = getBooleanFlag(args.flags, "help");
     if (!group || group === "help" || wantsHelp) {
-      const helpByGroup: Record<string, () => string> = {
+      const helpByGroup: Record<string, (sub?: string) => string> = {
         auth: authHelpText,
         account: accountHelpText,
         rewrite: rewriteHelpText,
@@ -82,9 +82,11 @@ export async function runCli(
       };
       const targetGroup =
         group === "help" ? args.positionals[1] : group;
+      const targetSub =
+        group === "help" ? args.positionals[2] : args.positionals[1];
       const text =
         targetGroup && targetGroup in helpByGroup
-          ? helpByGroup[targetGroup]()
+          ? helpByGroup[targetGroup](targetSub)
           : rootHelpText();
       process.stdout.write(`${text}\n`);
       return EXIT_CODES.OK;

@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  countDocumentWords,
   FILE_UPLOAD_MAX_BYTES,
   FILE_UPLOAD_MAX_MB,
   isRewritePlatformKey,
   normalizeRewritePlatform,
   REWRITE_PLATFORM_OPTIONS,
+  TEXT_REWRITE_MAX_CHARS,
+  TEXT_REWRITE_MIN_CHARS,
 } from "../constants";
 import {
   getBooleanFlag,
@@ -51,10 +54,13 @@ function createAuthedClient(ctx: CommandContext): CshClient {
     token: ctx.tokenOverride,
   });
   if (!conn.token) {
-    throw new CliError("当前未登录，请先运行 `csh auth login` 或 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR,
-    });
+    throw new CliError(
+      "当前未登录，请先运行 `csh auth qr-login`（微信扫码）、`csh auth login` 或 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR,
+      },
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,
@@ -152,40 +158,122 @@ export function resolveDownloadDestination(
   return resolved;
 }
 
-export function rewriteHelpText(): string {
-  return [
-    "用法: csh rewrite <subcommand> [options]   (降AI / 降重)",
-    "",
-    "子命令:",
-    "  platforms    列出支持的检测/改写平台（知网、维普、万方、Turnitin 等）",
-    "  text         文本降AI / 降重（SSE 流式改写，支持 --text / --file / --stdin）",
-    "  request      按 requestId 恢复/查询文本改写结果（避免重复扣费）",
-    "  file-quote   文档改写前询价（.docx / .txt，返回提取字数、费用与余额校验）",
-    "  file         提交文档降AI / 降重任务（支持 --wait 轮询并 --out 自动下载）",
-    "  file-request 按 requestId 查询文档改写任务",
-    "  job-status   查询文档改写任务状态（需 --job-id 与 --access-token，或 --status-url）",
-    "  active       查询当前用户是否有正在执行的文档任务锁",
-    "  history      查看改写历史记录",
-    "  download     下载已完成的改写结果文件（--record-id 或 --url）",
-    "",
-    "常用参数:",
-    "  --type <aigc|dedup|both>               改写类型：aigc=降AI，dedup=降重，both=双降",
-    "  --platform <cnki|cqvip|wanfang|...>    目标平台（支持中文别名如 知网/维普）",
-    "  --lang <zh|en>                         语言（默认 zh）",
-    "  --strength <default|standard|professional> 改写强度（默认 standard）",
-    "  --request-id <id>                      幂等请求编号（不传则自动生成）",
-    "",
-    "示例:",
-    "  csh rewrite file-quote --file ./paper.docx --json",
-    "  csh rewrite file --file ./paper.docx --type aigc --platform cnki --wait --out ./paper_rewritten.docx",
-    "  csh rewrite text --type both --platform cnki --text '待改写学术段落...' --json",
-  ].join("\n");
+export function rewriteHelpText(sub?: string): string {
+  switch (sub) {
+    case "platforms":
+      return [
+        "用法: csh rewrite platforms [--json]",
+        "",
+        "列出全部 14 个支持的检测/改写平台 Key 与中文别名。",
+      ].join("\n");
+    case "text":
+      return [
+        "用法: csh rewrite text [options]",
+        "",
+        "文本流式降AI / 降重（20–2000 字），支持 --text / --file / --stdin 输入。",
+        "",
+        "选项:",
+        "  --text <string>                            直接传入待改写文本",
+        "  --file <path>                              从本地文本文件读取内容",
+        "  --stdin                                    从标准输入读取内容",
+        "  --type <aigc|dedup|both>                   改写类型（默认 aigc）",
+        "  --platform <key|中文名>                    目标检测平台（默认 cnki，运行 `csh rewrite platforms` 看全部 14 个）",
+        "  --lang <zh|en>                             语言（默认 zh）",
+        "  --strength <default|standard|professional> 改写力度（默认 standard）",
+        "  --request-id <id>                          幂等请求编号（可选）",
+        "  -o, --out <path>                           将改写结果写入本地文件",
+        "  --json                                     输出结构化 JSON",
+      ].join("\n");
+    case "file-quote":
+      return [
+        "用法: csh rewrite file-quote --file <path> [--json]",
+        "",
+        "上传并预解析 .docx / .txt 文档字数，返回扁平计费摘要 billingSummary（是否会员免费、应付金额、余额差额、充值/会员链接）。",
+      ].join("\n");
+    case "file":
+      return [
+        "用法: csh rewrite file --file <path> [options]",
+        "",
+        "提交 .docx / .txt 整篇文档降AI / 降重任务（最大 30MB），支持 --wait 轮询并 --out 自动下载。",
+        "",
+        "选项:",
+        "  -f, --file <path>                          待处理文档路径（.docx 或 .txt）",
+        "  --type <aigc|dedup|both>                   改写类型（默认 aigc）",
+        "  --platform <key|中文名>                    目标平台（默认 cnki，共 14 个平台可选）",
+        "  --lang <zh|en>                             语言（默认 zh）",
+        "  --strength <default|standard|professional> 改写力度（默认 standard）",
+        "  --request-id <id>                          幂等请求编号（断线恢复时复用）",
+        "  --wait                                     阻塞轮询直到任务终态",
+        "  --poll-interval <秒>                       轮询间隔（默认 5，最小 2）",
+        "  --timeout <秒>                             最大等待超时（默认 900）",
+        "  -o, --out <path>                           完成后下载保存路径（文件或目录）",
+        "  --json                                     输出结构化 JSON（含 rewriteRecordId / jobId / downloadUrl）",
+      ].join("\n");
+    case "file-request":
+      return [
+        "用法: csh rewrite file-request <requestId> [--json]",
+        "或:   csh rewrite file-request --request-id <requestId> [--json]",
+        "",
+        "按原 requestId 查询文档改写任务的最新状态、rewriteRecordId 与 result.downloadUrl（断线/超时恢复首选，绝不重复扣费）。",
+      ].join("\n");
+    case "request":
+      return [
+        "用法: csh rewrite request <requestId> [--json]",
+        "",
+        "按原 requestId 查询/恢复文本改写结果。",
+      ].join("\n");
+    case "job-status":
+      return [
+        "用法: csh rewrite job-status --status-url <url> [--json]",
+        "或:   csh rewrite job-status --job-id <id> --access-token <token> [--json]",
+        "",
+        "按 jobId + accessToken 或 statusUrl 轮询文档改写任务进度与结果。",
+      ].join("\n");
+    case "history":
+      return [
+        "用法: csh rewrite history [--type all|text|file] [--page 1] [--page-size 10] [--search 关键词] [--json]",
+        "",
+        "查询改写历史记录（返回每条记录的数字 id，可用于 `csh rewrite download --record-id <id>`）。",
+      ].join("\n");
+    case "download":
+      return [
+        "用法: csh rewrite download --record-id <历史记录数字ID> --out <保存路径> [--json]",
+        "或:   csh rewrite download --url <downloadUrl> --out <保存路径> [--json]",
+        "",
+        "下载已完成的文档改写成品。",
+        "注意：--record-id 必须是数字型 rewriteRecordId（来自 `rewrite file` 返回值或 `rewrite history`），不是上游 UUID fileId。",
+      ].join("\n");
+    case "active":
+      return [
+        "用法: csh rewrite active [--json]",
+        "",
+        "检查当前账号是否存在正在运行中的文档任务锁。",
+      ].join("\n");
+    default:
+      return [
+        "用法: csh rewrite <subcommand> [options]   (降AI / 降重)",
+        "",
+        "子命令:",
+        "  platforms    列出全部 14 个支持的检测/改写平台",
+        "  text         文本降AI / 降重（SSE 流式改写，支持 --text / --file / --stdin）",
+        "  request      按 requestId 恢复/查询文本改写结果（避免重复扣费）",
+        "  file-quote   文档改写前询价（.docx / .txt，返回提取字数与 billingSummary）",
+        "  file         提交文档降AI / 降重任务（支持 --wait 轮询并 --out 自动下载）",
+        "  file-request 按 requestId 查询文档改写任务",
+        "  job-status   查询文档改写任务状态（需 --job-id 与 --access-token，或 --status-url）",
+        "  active       查询当前用户是否有正在执行的文档任务锁",
+        "  history      查看改写历史记录（含数字型 rewriteRecordId）",
+        "  download     下载已完成的改写结果文件（--record-id <数字ID> 或 --url）",
+        "",
+        "提示: 运行 `csh rewrite <subcommand> --help` 查看具体子命令参数与示例。",
+      ].join("\n");
+  }
 }
 
 export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
-    process.stdout.write(`${rewriteHelpText()}\n`);
+    process.stdout.write(`${rewriteHelpText(ctx.args.positionals[2])}\n`);
     return;
   }
 
@@ -201,9 +289,8 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
     return;
   }
 
-  const client = createAuthedClient(ctx);
-
   if (sub === "active") {
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(
       "/api/rewrite/file/active-task",
     );
@@ -216,6 +303,7 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
     const requestId =
       ctx.args.positionals[2] ||
       requireStringFlag(ctx.args.flags, "request-id", "请求编号");
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(
       `/api/rewrite/requests/${encodeURIComponent(requestId)}`,
     );
@@ -228,6 +316,7 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
     const requestId =
       ctx.args.positionals[2] ||
       requireStringFlag(ctx.args.flags, "request-id", "请求编号");
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(
       `/api/rewrite/file/requests/${encodeURIComponent(requestId)}`,
     );
@@ -238,6 +327,19 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
 
   if (sub === "text") {
     const text = await readTextInput(ctx.args.flags);
+    const wordCount = countDocumentWords(text);
+    if (wordCount < TEXT_REWRITE_MIN_CHARS) {
+      throw new CliError(
+        `文本长度至少需要 ${TEXT_REWRITE_MIN_CHARS} 字（当前约 ${wordCount} 字）`,
+        { code: "TEXT_TOO_SHORT", exitCode: EXIT_CODES.USAGE_ERROR },
+      );
+    }
+    if (wordCount > TEXT_REWRITE_MAX_CHARS) {
+      throw new CliError(
+        `单次文本改写最多支持 ${TEXT_REWRITE_MAX_CHARS} 字（当前约 ${wordCount} 字）；长篇文档请改用 \`csh rewrite file --file <path> --wait --out <保存路径>\``,
+        { code: "TEXT_TOO_LONG", exitCode: EXIT_CODES.USAGE_ERROR },
+      );
+    }
     const rewriteType = getStringFlag(ctx.args.flags, "type") || "aigc";
     if (!REWRITE_TYPES.has(rewriteType)) {
       throw new CliError(
@@ -265,6 +367,7 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
     const requestId =
       getStringFlag(ctx.args.flags, "request-id") || `cli_${randomUUID()}`;
     const outPath = getStringFlag(ctx.args.flags, "out");
+    const client = createAuthedClient(ctx);
 
     logProgress(
       ctx.output,
@@ -363,6 +466,7 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
         "待改写的 .docx 或 .txt 文件路径",
       ),
     );
+    const client = createAuthedClient(ctx);
     const { data } = await client.uploadFileJson<{
       success?: boolean;
       data?: Record<string, unknown>;
@@ -378,10 +482,35 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
       : servicePriceFen > 0
         ? "当前账号不在会员有效期内，本次按非会员钱包计费；如开通会员时长套餐，有效期内文本与文档降AI/降重均免费不扣钱包。"
         : "当前任务免费，无需扣费。";
+    const walletAvailableFen =
+      typeof rawQuote.walletAvailableFen === "number"
+        ? rawQuote.walletAvailableFen
+        : null;
+    const payableFen = isMemberFree ? 0 : Math.max(0, servicePriceFen);
+    const shortfallFen =
+      !isMemberFree && walletAvailableFen !== null && payableFen > walletAvailableFen
+        ? payableFen - walletAvailableFen
+        : 0;
+    const billingSummary = {
+      mode: isMemberFree
+        ? ("member_free" as const)
+        : payableFen > 0
+          ? ("wallet" as const)
+          : ("free" as const),
+      isMemberFree,
+      payableFen,
+      payableYuan: (payableFen / 100).toFixed(2),
+      walletAvailableFen,
+      shortfallFen,
+      shortfallYuan: (shortfallFen / 100).toFixed(2),
+      sufficient: Boolean(rawQuote.sufficient),
+      advice: billingGuidance,
+    };
     const quote: Record<string, unknown> = {
       ...rawQuote,
       isMemberFree,
       billingGuidance,
+      billingSummary,
       rechargeUrl,
       packagesUrl,
     };
@@ -451,6 +580,7 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
       30,
       getNumberFlag(ctx.args.flags, "timeout") ?? 900,
     );
+    const client = createAuthedClient(ctx);
 
     const { data: created } = await client.uploadFileJson<{
       success?: boolean;
@@ -534,22 +664,54 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
       | { downloadUrl?: string; filename?: string }
       | null
       | undefined;
+    const resolvedRewriteRecordId =
+      latest.rewriteRecordId ?? jobInfo.rewriteRecordId ?? null;
     let savedPath: string | undefined;
     if (outPath && resultObj?.downloadUrl) {
-      const downloaded = await client.downloadFile(resultObj.downloadUrl, {
-        fallbackFilename: resultObj.filename || "rewritten.docx",
-      });
-      const dest = resolveDownloadDestination(outPath, downloaded.filename);
-      savedPath = writeOutputFile(dest, downloaded.buffer);
+      try {
+        const downloaded = await client.downloadFile(resultObj.downloadUrl, {
+          fallbackFilename: resultObj.filename || "rewritten.docx",
+        });
+        const dest = resolveDownloadDestination(outPath, downloaded.filename);
+        savedPath = writeOutputFile(dest, downloaded.buffer);
+      } catch (downloadErr) {
+        const dlMsg =
+          downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+        const dlCode =
+          downloadErr instanceof CliError ? downloadErr.code : "DOWNLOAD_FAILED";
+        const dlExit =
+          downloadErr instanceof CliError
+            ? downloadErr.exitCode
+            : EXIT_CODES.GENERAL_ERROR;
+        throw new CliError(
+          `文档改写已完成，但下载结果文件失败：${dlMsg}（可使用 --request-id ${requestId} 查询或按 rewriteRecordId/downloadUrl 重试下载）`,
+          {
+            code: dlCode,
+            exitCode: dlExit,
+            details: {
+              requestId,
+              jobId: latest.jobId ?? jobInfo.jobId ?? null,
+              rewriteRecordId: resolvedRewriteRecordId,
+              downloadUrl: resultObj.downloadUrl,
+              filename: resultObj.filename ?? null,
+              latest,
+            },
+          },
+        );
+      }
     }
 
     const finalPayload = {
-      requestId,
       ...latest,
+      requestId,
+      rewriteRecordId: resolvedRewriteRecordId,
       ...(savedPath ? { savedPath } : {}),
     };
     emitResult(ctx.output, finalPayload, [
       `文档改写完成：jobId=${String(latest.jobId ?? jobInfo.jobId ?? "-")}`,
+      ...(resolvedRewriteRecordId
+        ? [`历史记录 ID (rewriteRecordId)：${String(resolvedRewriteRecordId)}`]
+        : []),
       ...(resultObj?.downloadUrl ? [`下载地址：${resultObj.downloadUrl}`] : []),
       ...(savedPath ? [`已保存到：${savedPath}`] : []),
     ]);
@@ -570,6 +732,7 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
       );
       targetPath = `/api/rewrite/jobs/${encodeURIComponent(jobId)}?accessToken=${encodeURIComponent(accessToken)}`;
     }
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(targetPath);
     const payload = data.data ?? data;
     emitResult(ctx.output, payload, [JSON.stringify(payload, null, 2)]);
@@ -580,7 +743,14 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
     const page = getNumberFlag(ctx.args.flags, "page") ?? 1;
     const pageSize = getNumberFlag(ctx.args.flags, "page-size") ?? 10;
     const recordType = getStringFlag(ctx.args.flags, "type") || "all";
+    if (!["all", "text", "file"].includes(recordType)) {
+      throw new CliError(
+        `无效的 --type "${recordType}"，可选：all、text、file`,
+        { code: "INVALID_HISTORY_TYPE", exitCode: EXIT_CODES.USAGE_ERROR },
+      );
+    }
     const search = getStringFlag(ctx.args.flags, "search");
+    const client = createAuthedClient(ctx);
     const { data } = await client.trpcQuery<Record<string, unknown>>(
       "rewrite.history",
       {
@@ -595,15 +765,25 @@ export async function runRewriteCommand(ctx: CommandContext): Promise<void> {
   }
 
   if (sub === "download") {
-    const recordId = getStringFlag(ctx.args.flags, "record-id");
-    const rawUrl = getStringFlag(ctx.args.flags, "url");
+    const recordId = getStringFlag(ctx.args.flags, "record-id")?.trim();
+    const rawUrl = getStringFlag(ctx.args.flags, "url")?.trim();
     const outPath = requireStringFlag(ctx.args.flags, "out", "保存路径");
     if (!recordId && !rawUrl) {
-      throw new CliError("请提供 --record-id <记录ID> 或 --url <下载地址>", {
+      throw new CliError("请提供 --record-id <历史记录数字ID> 或 --url <下载地址>", {
         code: "DOWNLOAD_SOURCE_REQUIRED",
         exitCode: EXIT_CODES.USAGE_ERROR,
       });
     }
+    if (recordId && !/^[1-9]\d*$/.test(recordId)) {
+      throw new CliError(
+        `--record-id 必须是正整数历史记录 ID（收到 "${recordId}"）；请从 \`csh rewrite file\` 返回的 rewriteRecordId 或 \`csh rewrite history --type file\` 获取数字 ID，勿传上游 UUID fileId；也可改用 \`--url <downloadUrl>\``,
+        {
+          code: "INVALID_RECORD_ID",
+          exitCode: EXIT_CODES.USAGE_ERROR,
+        },
+      );
+    }
+    const client = createAuthedClient(ctx);
     const targetUrl =
       rawUrl || `/api/rewrite/records/${encodeURIComponent(recordId!)}/download`;
     const downloaded = await client.downloadFile(targetUrl, {

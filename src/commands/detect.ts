@@ -45,10 +45,13 @@ function createAuthedClient(ctx: CommandContext): CshClient {
     token: ctx.tokenOverride,
   });
   if (!conn.token) {
-    throw new CliError("当前未登录，请先运行 `csh auth login` 或 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR,
-    });
+    throw new CliError(
+      "当前未登录，请先运行 `csh auth qr-login`（微信扫码）、`csh auth login` 或 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR,
+      },
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,
@@ -57,12 +60,38 @@ function createAuthedClient(ctx: CommandContext): CshClient {
   });
 }
 
-export function detectHelpText(): string {
-  return [
-    "用法: csh detect <subcommand> [options]   (查AI / AIGC 检测)",
-    "",
-    "子命令:",
-    "  text-quote   文本 AIGC 检测询价（最多 2000 字）",
+export function detectHelpText(sub?: string): string {
+  switch (sub) {
+    case "file-quote":
+      return [
+        "用法: csh detect file-quote --file <path> [--json]",
+        "",
+        "上传并预解析 .docx / .txt 文档字数与 AIGC 检测费用/额度。",
+      ].join("\n");
+    case "file":
+      return [
+        "用法: csh detect file --file <path> [--platform cnki] [--lang zh] [--wait] [--out ./report.zip] [--json]",
+        "",
+        "提交 .docx / .txt 文档 AIGC 检测任务（最大 30MB），支持 --wait 自动轮询并下载报告压缩包。",
+      ].join("\n");
+    case "text-quote":
+      return [
+        "用法: csh detect text-quote (--text <文本> | --file <path> | --stdin) [--json]",
+        "",
+        "预估 2000 字以内文本 AIGC 检测费用与额度。",
+      ].join("\n");
+    case "text":
+      return [
+        "用法: csh detect text (--text <文本> | --file <path> | --stdin) [--platform cnki] [--lang zh] [--json]",
+        "",
+        "对 2000 字以内文本执行实时 AIGC 检测。",
+      ].join("\n");
+    default:
+      return [
+        "用法: csh detect <subcommand> [options]   (查AI / AIGC 检测)",
+        "",
+        "子命令:",
+        "  text-quote   文本 AIGC 检测询价（最多 2000 字）",
     "  text         文本 AIGC 检测（支持 --text / --file / --stdin）",
     "  file-quote   文档 AIGC 检测询价（.docx / .txt）",
     "  file         提交文档 AIGC 检测任务（支持 --wait 轮询并 --out 自动下载报告）",
@@ -77,19 +106,19 @@ export function detectHelpText(): string {
     "  csh detect file-quote --file ./paper.docx --json",
     "  csh detect file --file ./paper.docx --platform cnki --wait --out ./report.zip",
   ].join("\n");
+  }
 }
 
 export async function runDetectCommand(ctx: CommandContext): Promise<void> {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
-    process.stdout.write(`${detectHelpText()}\n`);
+    process.stdout.write(`${detectHelpText(ctx.args.positionals[2])}\n`);
     return;
   }
 
-  const client = createAuthedClient(ctx);
-
   if (sub === "text-quote") {
     const text = await readTextInput(ctx.args.flags);
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{
       success?: boolean;
       data?: Record<string, unknown>;
@@ -127,6 +156,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
     }
     const requestId =
       getStringFlag(ctx.args.flags, "request-id") || `cli_${randomUUID()}`;
+    const client = createAuthedClient(ctx);
 
     const { data } = await client.requestJson<{
       success?: boolean;
@@ -154,6 +184,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
     const requestId =
       ctx.args.positionals[2] ||
       requireStringFlag(ctx.args.flags, "request-id", "请求编号");
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(
       `/api/rewrite/detect/requests/${encodeURIComponent(requestId)}`,
     );
@@ -170,6 +201,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
         "待检测的 .docx 或 .txt 文件路径",
       ),
     );
+    const client = createAuthedClient(ctx);
     const { data } = await client.uploadFileJson<{
       success?: boolean;
       data?: Record<string, unknown>;
@@ -221,6 +253,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       30,
       getNumberFlag(ctx.args.flags, "timeout") ?? 900,
     );
+    const client = createAuthedClient(ctx);
 
     const { data: created } = await client.uploadFileJson<{
       success?: boolean;
@@ -320,6 +353,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
     const taskId =
       ctx.args.positionals[2] ||
       requireStringFlag(ctx.args.flags, "task-id", "文件检测任务 ID");
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(
       `/api/rewrite/detect/aigc/file/jobs/${encodeURIComponent(taskId)}`,
     );
@@ -337,6 +371,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       });
     }
     const limit = getNumberFlag(ctx.args.flags, "limit") ?? 10;
+    const client = createAuthedClient(ctx);
     const { data } = await client.requestJson<{ data?: unknown }>(
       `/api/rewrite/detect/history?mode=${encodeURIComponent(mode)}&limit=${encodeURIComponent(String(limit))}`,
     );
@@ -352,6 +387,7 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       "检测报告下载地址（report.url）",
     );
     const outPath = requireStringFlag(ctx.args.flags, "out", "本地保存路径");
+    const client = createAuthedClient(ctx);
     const downloaded = await client.downloadFile(reportUrl, {
       fallbackFilename: "AIGC检测报告.zip",
     });

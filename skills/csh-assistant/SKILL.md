@@ -20,7 +20,7 @@ description: >
 ## 一、前置预检、版本升级提醒与微信扫码登录
 
 1. **检查 CLI 是否可用与版本更新提醒**：
-   - 优先执行 `csh --version`；若本机未全局安装，可改用 `npx -y chuangsanhao-cli@latest --version`（或在项目仓库内使用 `pnpm cli`）。
+   - 安装后可执行 `csh` 或 `chuangsanhao-cli`（两者等价）。优先执行 `csh --version`；若本机未全局安装，可改用 `npx -y chuangsanhao-cli@latest --version`（或在项目仓库内使用 `pnpm cli`）。
    - `csh` 会在每次运行后每 12 小时自动后台检查一次 npm 最新版本；若 `stderr` 出现 `[csh] 发现新版本 vX.Y.Z`，或 `csh doctor --json` / `csh upgrade --check --json` 返回 `updateAvailable: true`：
      - **主动礼貌提醒用户**有新版本 CLI 与 Skill 可用，并询问是否需要运行 `csh upgrade` 一键更新（更新会自动升级 `chuangsanhao-cli` 并同步最新 `csh-assistant` Skill）；若用户想先完成手头任务，不阻断主流程。
 2. **检查登录状态**：
@@ -52,7 +52,9 @@ description: >
 
 1. **付费/扣额度前必须先询价并说明「会员时长内免费」规则**
    - **文档降AI / 降重**：提交前必须先执行 `csh rewrite file-quote --file <路径> --json`，向用户明确汇报提取字数、计费方式、预估费用及余额是否充足，经用户确认后再执行 `csh rewrite file`。
-   - **务必区分并说明会员状态（极其重要）**：
+     - **务必区分并说明会员状态（极其重要）**：
+     - 核查会员时长是否生效请使用 `csh account membership --json`（或 `csh account wallet --json`，均包含 `membership` 会员到期状态）；注意**购买会员时长卡不会改变钱包现金余额**。
+     - `csh rewrite file-quote --json` 顶层已直接提供扁平字段 `billingSummary`（`mode` / `isMemberFree` / `payableYuan` / `shortfallYuan` / `sufficient`）。
      - 当 `isMemberFree: true`（`hasActiveSubscription: true`）时：明确告知用户「**当前账号在会员有效期内，本次文档降AI/降重免费（¥0.00，不扣钱包）**」。
      - 当 `isMemberFree: false` 且报价金额 `> 0`（走非会员按千字扣钱包）时：**必须明确向用户解释原因**：
        1. 「**创三好会员时长有效期内，文本与文档降AI/降重均免费（不扣钱包）**；当前登录账号暂不在会员有效期内（如你已有会员，可用 `csh account me` 核对是否扫码登错了账号），因此系统自动按非会员钱包计费。」
@@ -112,10 +114,10 @@ description: >
   ```bash
   csh rewrite text --type aigc --platform cnki --lang zh --strength standard --file ./part.txt --out ./part_out.txt --json
   ```
-- **文档改写（`.docx` / `.txt`）**：
+   - **文档改写（`.docx` / `.txt`）**：
   1. 检查活跃任务锁：`csh rewrite active --json`
-  2. 询价并向用户确认（严格按铁律二汇报是否会员免费 / 双充值方案）：`csh rewrite file-quote --file ./paper.docx --json`
-  3. 确认后提交、轮询并下载：
+  2. 询价并向用户确认（严格按铁律二汇报 `billingSummary` 是否会员免费 / 双充值方案）：`csh rewrite file-quote --file ./paper.docx --json`
+  3. 确认后提交、轮询并下载（返回的数字型 `rewriteRecordId` 可用于 `csh rewrite download --record-id <id>`，请勿误传上游 UUID `fileId`）：
      ```bash
      csh rewrite file --file ./paper.docx --type aigc --platform cnki --lang zh --strength standard --wait --out ./paper_rewritten.docx --json
      ```

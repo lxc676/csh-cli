@@ -141,7 +141,7 @@ export class CshClient {
     const includeAuth = options.includeAuth ?? true;
     const headers: Record<string, string> = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.2",
+      "User-Agent": "chuangsanhao-cli/0.1.4",
       ...extra,
     };
     if (includeAuth && this.token) {
@@ -251,6 +251,10 @@ export class CshClient {
           }
           details = errObj;
         }
+      } else if (typeof rec.error === "string" && rec.error) {
+        // Express sendJsonError envelope: { error: "中文消息", code?: "..." }
+        message = rec.error;
+        if (typeof rec.code === "string" && rec.code) code = rec.code;
       } else if (typeof rec.detail === "string" && rec.detail) {
         message = rec.detail;
         if (typeof rec.code === "string" && rec.code) code = rec.code;

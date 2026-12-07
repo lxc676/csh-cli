@@ -65,3 +65,36 @@ export function normalizeRewritePlatform(value: string): string {
   if (!trimmed) return "";
   return PLATFORM_ALIAS_MAP.get(trimmed.toLowerCase()) ?? trimmed.toLowerCase();
 }
+
+const FULLWIDTH_ASCII_REGEX = /[\uFF01-\uFF5E]/g;
+const WORD_TOKEN_REGEX =
+  /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]|[A-Za-z0-9]+(?:[._:/@+'’~-][A-Za-z0-9]+)*/g;
+
+export function countDocumentWords(value: string | null | undefined): number {
+  if (typeof value !== "string") {
+    return 0;
+  }
+  const normalized = value
+    .replace(/\u3000/g, " ")
+    .replace(FULLWIDTH_ASCII_REGEX, (char) =>
+      String.fromCharCode(char.charCodeAt(0) - 0xfee0),
+    )
+    .trim();
+  if (!normalized) {
+    return 0;
+  }
+  const matches = normalized.match(WORD_TOKEN_REGEX);
+  if (!matches?.length) {
+    return 0;
+  }
+  return matches.reduce((total, token) => {
+    if (/^\d+$/.test(token)) {
+      return total + token.length;
+    }
+    if (!/[A-Za-z]/.test(token) && /\d/.test(token)) {
+      const digitCount = (token.match(/\d/g) ?? []).length;
+      return total + (digitCount || 1);
+    }
+    return total + 1;
+  }, 0);
+}

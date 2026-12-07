@@ -361,7 +361,7 @@ var CshClient = class {
     const includeAuth = options.includeAuth ?? true;
     const headers = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.2",
+      "User-Agent": "chuangsanhao-cli/0.1.4",
       ...extra
     };
     if (includeAuth && this.token) {
@@ -450,6 +450,9 @@ var CshClient = class {
           }
           details = errObj;
         }
+      } else if (typeof rec.error === "string" && rec.error) {
+        message = rec.error;
+        if (typeof rec.code === "string" && rec.code) code = rec.code;
       } else if (typeof rec.detail === "string" && rec.detail) {
         message = rec.detail;
         if (typeof rec.code === "string" && rec.code) code = rec.code;
@@ -861,15 +864,93 @@ function formatFenToYuan(fen) {
 }
 
 // packages/cli/src/commands/account.ts
-function accountHelpText() {
-  return [
-    "\u7528\u6CD5: csh account <subcommand> [options]",
-    "",
-    "\u5B50\u547D\u4EE4:",
-    "  me       \u67E5\u770B\u5F53\u524D\u8D26\u53F7\u57FA\u7840\u4FE1\u606F",
-    "  wallet   \u67E5\u770B\u94B1\u5305\u4F59\u989D\u3001\u51BB\u7ED3\u91D1\u989D\u4E0E\u4F1A\u5458\u6982\u89C8",
-    "  quota    \u67E5\u770B\u6539\u5199/\u68C0\u6D4B\u989D\u5EA6\u4F7F\u7528\u60C5\u51B5"
-  ].join("\n");
+function formatRemainingDuration(totalMinutes) {
+  if (totalMinutes <= 0) return "0 \u5206\u949F";
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor(totalMinutes % (24 * 60) / 60);
+  const mins = totalMinutes % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days} \u5929`);
+  if (hours > 0) parts.push(`${hours} \u5C0F\u65F6`);
+  if (mins > 0 && days === 0) parts.push(`${mins} \u5206\u949F`);
+  return parts.join(" ") || "\u4E0D\u8DB3 1 \u5206\u949F";
+}
+function buildMembershipSummary(me, baseUrl) {
+  const packagesUrl = `${baseUrl}/payment/packages`;
+  const expiryRaw = me?.subscriptionExpiry;
+  const expiryDate = typeof expiryRaw === "string" || expiryRaw instanceof Date ? new Date(expiryRaw) : null;
+  const validExpiry = expiryDate && !Number.isNaN(expiryDate.getTime()) ? expiryDate : null;
+  const remainingMs = validExpiry ? validExpiry.getTime() - Date.now() : 0;
+  const active = remainingMs > 0;
+  const remainingMinutes = active ? Math.ceil(remainingMs / 6e4) : 0;
+  const remainingLabel = active ? formatRemainingDuration(remainingMinutes) : "\u5DF2\u8FC7\u671F\u6216\u672A\u5F00\u901A";
+  return {
+    active,
+    expiresAt: validExpiry ? validExpiry.toISOString() : null,
+    remainingMinutes,
+    remainingLabel,
+    label: active ? `\u6709\u6548\uFF08\u5269\u4F59 ${remainingLabel}\uFF0C\u5230\u671F ${validExpiry.toLocaleString("zh-CN")}\uFF09` : "\u672A\u5F00\u901A\u6216\u5DF2\u8FC7\u671F\uFF08\u975E\u4F1A\u5458\u6309\u5343\u5B57\u6263\u94B1\u5305\uFF09",
+    benefits: active ? "\u6709\u6548\u671F\u5185\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\u4F59\u989D\uFF09" : "\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\u540E\uFF0C\u6709\u6548\u671F\u5185\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u5747\u514D\u8D39\u4E0D\u6263\u94B1\u5305",
+    packagesUrl
+  };
+}
+function extractWalletOverviewSummary(data) {
+  if (!data || typeof data !== "object") {
+    return { availableFen: 0, frozenFen: 0, status: "active" };
+  }
+  const source = data.summary && typeof data.summary === "object" ? data.summary : data.wallet && typeof data.wallet === "object" ? data.wallet : data;
+  const availableFen = Number(source.availableFen ?? data.availableFen ?? 0);
+  const directFrozen = source.frozenFen ?? data.frozenFen;
+  const frozenFen = directFrozen !== void 0 && directFrozen !== null ? Number(directFrozen) : Number(source.cashFrozenFen ?? 0) + Number(source.bonusFrozenFen ?? 0);
+  const status = String(source.status ?? data.status ?? "active");
+  return {
+    availableFen: Number.isFinite(availableFen) ? availableFen : 0,
+    frozenFen: Number.isFinite(frozenFen) ? frozenFen : 0,
+    status
+  };
+}
+function accountHelpText(sub) {
+  switch (sub) {
+    case "me":
+      return [
+        "\u7528\u6CD5: csh account me [--json]",
+        "",
+        "\u67E5\u770B\u5F53\u524D\u767B\u5F55\u8D26\u53F7\u57FA\u7840\u4FE1\u606F\u4E0E\u4F1A\u5458\u72B6\u6001\uFF08hasActiveSubscription / membership\uFF09\u3002"
+      ].join("\n");
+    case "membership":
+    case "sub":
+    case "subscription":
+      return [
+        "\u7528\u6CD5: csh account membership [--json]   (\u522B\u540D: csh account sub)",
+        "",
+        "\u67E5\u8BE2\u5F53\u524D\u8D26\u53F7\u7684\u4F1A\u5458\u65F6\u957F\u662F\u5426\u6709\u6548\u3001\u5230\u671F\u65F6\u95F4\u3001\u5269\u4F59\u65F6\u957F\u4E0E\u514D\u8D39\u6743\u76CA\u3002",
+        "\u6CE8\uFF1A\u8D2D\u4E70\u4F1A\u5458\u65F6\u957F\u5361\u4E0D\u4F1A\u6539\u53D8\u94B1\u5305\u73B0\u91D1\u4F59\u989D\uFF0C\u53EF\u901A\u8FC7\u672C\u547D\u4EE4\u6216 `csh account wallet` \u76F4\u63A5\u6838\u9A8C\u3002"
+      ].join("\n");
+    case "wallet":
+      return [
+        "\u7528\u6CD5: csh account wallet [--json]",
+        "",
+        "\u4E00\u6B21\u67E5\u770B\u94B1\u5305\u53EF\u7528\u4F59\u989D\u3001\u51BB\u7ED3\u91D1\u989D\u3001\u4EA4\u6613\u6D41\u6C34\uFF0C\u4EE5\u53CA\u5F53\u524D\u4F1A\u5458\u65F6\u957F\u72B6\u6001\uFF08membership\uFF09\u3002"
+      ].join("\n");
+    case "quota":
+      return [
+        "\u7528\u6CD5: csh account quota [--json]",
+        "",
+        "\u67E5\u770B\u5F53\u524D\u8D26\u53F7\u6539\u5199/\u68C0\u6D4B\u6EDA\u52A8\u7A97\u53E3\u5B57\u6570\u914D\u989D\u4F7F\u7528\u5FEB\u7167\u3002"
+      ].join("\n");
+    default:
+      return [
+        "\u7528\u6CD5: csh account <subcommand> [options]",
+        "",
+        "\u5B50\u547D\u4EE4:",
+        "  me           \u67E5\u770B\u5F53\u524D\u8D26\u53F7\u57FA\u7840\u4FE1\u606F\u4E0E\u4F1A\u5458\u5230\u671F\u72B6\u6001",
+        "  membership   \u67E5\u770B\u4F1A\u5458\u65F6\u957F\u72B6\u6001\u3001\u5230\u671F\u65F6\u95F4\u3001\u5269\u4F59\u65F6\u957F\u4E0E\u514D\u8D39\u6743\u76CA\uFF08\u522B\u540D: sub\uFF09",
+        "  wallet       \u67E5\u770B\u94B1\u5305\u4F59\u989D\u3001\u51BB\u7ED3\u91D1\u989D\u4E0E\u4F1A\u5458\u65F6\u957F\u72B6\u6001\u603B\u89C8",
+        "  quota        \u67E5\u770B\u6539\u5199/\u68C0\u6D4B\u6EDA\u52A8\u5B57\u6570\u989D\u5EA6\u4F7F\u7528\u60C5\u51B5",
+        "",
+        "\u63D0\u793A: \u8FD0\u884C `csh account <subcommand> --help` \u67E5\u770B\u5177\u4F53\u5B50\u547D\u4EE4\u8BF4\u660E\u3002"
+      ].join("\n");
+  }
 }
 function createAuthedClient(ctx) {
   const conn = resolveRuntimeConnection({
@@ -877,10 +958,13 @@ function createAuthedClient(ctx) {
     token: ctx.tokenOverride
   });
   if (!conn.token) {
-    throw new CliError("\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth login` \u6216 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR
-    });
+    throw new CliError(
+      "\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth qr-login`\uFF08\u5FAE\u4FE1\u626B\u7801\uFF09\u3001`csh auth login` \u6216 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR
+      }
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,
@@ -891,7 +975,7 @@ function createAuthedClient(ctx) {
 async function runAccountCommand(ctx) {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
-    process.stdout.write(`${accountHelpText()}
+    process.stdout.write(`${accountHelpText(ctx.args.positionals[2])}
 `);
     return;
   }
@@ -906,24 +990,49 @@ async function runAccountCommand(ctx) {
         exitCode: EXIT_CODES.AUTH_ERROR
       });
     }
-    const expiryRaw = me.subscriptionExpiry;
-    const expiryDate = typeof expiryRaw === "string" || expiryRaw instanceof Date ? new Date(expiryRaw) : null;
-    const hasActiveSubscription = Boolean(
-      expiryDate && !Number.isNaN(expiryDate.getTime()) && expiryDate.getTime() > Date.now()
-    );
+    const membership = buildMembershipSummary(me, client.baseUrl);
     emitResult(
       ctx.output,
       {
         ...me,
-        hasActiveSubscription,
-        packagesUrl: `${client.baseUrl}/payment/packages`
+        hasActiveSubscription: membership.active,
+        membership,
+        packagesUrl: membership.packagesUrl
       },
       [
         `\u7528\u6237 ID: ${String(me.id ?? "-")}`,
         `\u540D\u79F0: ${String(me.name || me.username || "-")}`,
         `\u90AE\u7BB1: ${String(me.email || "-")}`,
         `\u89D2\u8272: ${String(me.role || "user")}`,
-        `\u4F1A\u5458\u72B6\u6001: ${hasActiveSubscription && expiryDate ? `\u6709\u6548\uFF08\u5230\u671F ${expiryDate.toLocaleString("zh-CN")}\uFF0C\u6709\u6548\u671F\u5185\u964DAI/\u964D\u91CD\u514D\u8D39\uFF09` : `\u672A\u5F00\u901A\u6216\u5DF2\u8FC7\u671F\uFF08\u975E\u4F1A\u5458\u6309\u5343\u5B57\u6263\u94B1\u5305\uFF1B\u5F00\u901A\u4F1A\u5458\u5957\u9910\uFF1A${client.baseUrl}/payment/packages\uFF09`}`
+        `\u4F1A\u5458\u72B6\u6001: ${membership.label}`,
+        `\u4F1A\u5458\u6743\u76CA: ${membership.benefits}`
+      ]
+    );
+    return;
+  }
+  if (sub === "membership" || sub === "sub" || sub === "subscription") {
+    const { data: me } = await client.trpcQuery(
+      "auth.me"
+    );
+    if (!me) {
+      throw new CliError("\u767B\u5F55\u72B6\u6001\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55", {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR
+      });
+    }
+    const membership = buildMembershipSummary(me, client.baseUrl);
+    emitResult(
+      ctx.output,
+      {
+        userId: me.id,
+        name: me.name || me.username || null,
+        ...membership
+      },
+      [
+        `\u8D26\u53F7: ${String(me.name || me.username || me.email || me.id || "-")}`,
+        `\u4F1A\u5458\u72B6\u6001: ${membership.label}`,
+        `\u6743\u76CA\u8BF4\u660E: ${membership.benefits}`,
+        ...!membership.active ? [`\u5F00\u901A\u4F1A\u5458\u5957\u9910: ${membership.packagesUrl}`] : []
       ]
     );
     return;
@@ -932,18 +1041,26 @@ async function runAccountCommand(ctx) {
     const { data } = await client.trpcQuery(
       "wallet.overview"
     );
-    const wallet = data && typeof data === "object" && "wallet" in data ? data.wallet ?? {} : data ?? {};
-    const availableFen = wallet.availableFen ?? data?.availableFen;
-    const frozenFen = wallet.frozenFen ?? data?.frozenFen;
+    const meRes = await client.trpcQuery("auth.me").catch(() => null);
+    const membership = meRes?.data ? buildMembershipSummary(meRes.data, client.baseUrl) : void 0;
+    const walletSummary = extractWalletOverviewSummary(data);
     const payload = {
       ...data,
+      availableFen: walletSummary.availableFen,
+      frozenFen: walletSummary.frozenFen,
+      status: walletSummary.status,
+      ...membership ? { membership, hasActiveSubscription: membership.active } : {},
       rechargeUrl: `${client.baseUrl}/payment/wallet`,
       packagesUrl: `${client.baseUrl}/payment/packages`
     };
     emitResult(ctx.output, payload, [
-      `\u53EF\u7528\u4F59\u989D: ${formatFenToYuan(availableFen)}`,
-      `\u51BB\u7ED3\u91D1\u989D: ${formatFenToYuan(frozenFen)}`,
-      `\u8D26\u6237\u72B6\u6001: ${String(wallet.status ?? data?.status ?? "active")}`,
+      `\u53EF\u7528\u4F59\u989D: ${formatFenToYuan(walletSummary.availableFen)}`,
+      `\u51BB\u7ED3\u91D1\u989D: ${formatFenToYuan(walletSummary.frozenFen)}`,
+      `\u8D26\u6237\u72B6\u6001: ${walletSummary.status}`,
+      ...membership ? [
+        `\u4F1A\u5458\u72B6\u6001: ${membership.label}`,
+        `\u4F1A\u5458\u6743\u76CA: ${membership.benefits}`
+      ] : [],
       `\u5B98\u7F51\u5145\u503C: ${payload.rechargeUrl}`,
       `\u5957\u9910\u8D2D\u4E70: ${payload.packagesUrl}`
     ]);
@@ -1417,6 +1534,8 @@ import path4 from "node:path";
 // packages/cli/src/constants.ts
 var FILE_UPLOAD_MAX_MB = 30;
 var FILE_UPLOAD_MAX_BYTES = FILE_UPLOAD_MAX_MB * 1024 * 1024;
+var TEXT_REWRITE_MIN_CHARS = 20;
+var TEXT_REWRITE_MAX_CHARS = 2e3;
 var REWRITE_PLATFORM_KEYS = [
   "cnki",
   "cqvip",
@@ -1465,6 +1584,34 @@ function normalizeRewritePlatform(value) {
   if (!trimmed) return "";
   return PLATFORM_ALIAS_MAP.get(trimmed.toLowerCase()) ?? trimmed.toLowerCase();
 }
+var FULLWIDTH_ASCII_REGEX = /[\uFF01-\uFF5E]/g;
+var WORD_TOKEN_REGEX = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]|[A-Za-z0-9]+(?:[._:/@+'’~-][A-Za-z0-9]+)*/g;
+function countDocumentWords(value) {
+  if (typeof value !== "string") {
+    return 0;
+  }
+  const normalized = value.replace(/\u3000/g, " ").replace(
+    FULLWIDTH_ASCII_REGEX,
+    (char) => String.fromCharCode(char.charCodeAt(0) - 65248)
+  ).trim();
+  if (!normalized) {
+    return 0;
+  }
+  const matches = normalized.match(WORD_TOKEN_REGEX);
+  if (!matches?.length) {
+    return 0;
+  }
+  return matches.reduce((total, token) => {
+    if (/^\d+$/.test(token)) {
+      return total + token.length;
+    }
+    if (!/[A-Za-z]/.test(token) && /\d/.test(token)) {
+      const digitCount = (token.match(/\d/g) ?? []).length;
+      return total + (digitCount || 1);
+    }
+    return total + 1;
+  }, 0);
+}
 
 // packages/cli/src/commands/rewrite.ts
 var REWRITE_TYPES = /* @__PURE__ */ new Set(["aigc", "dedup", "both"]);
@@ -1489,10 +1636,13 @@ function createAuthedClient2(ctx) {
     token: ctx.tokenOverride
   });
   if (!conn.token) {
-    throw new CliError("\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth login` \u6216 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR
-    });
+    throw new CliError(
+      "\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth qr-login`\uFF08\u5FAE\u4FE1\u626B\u7801\uFF09\u3001`csh auth login` \u6216 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR
+      }
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,
@@ -1576,39 +1726,121 @@ function resolveDownloadDestination(outFlag, fallbackFilename) {
   }
   return resolved;
 }
-function rewriteHelpText() {
-  return [
-    "\u7528\u6CD5: csh rewrite <subcommand> [options]   (\u964DAI / \u964D\u91CD)",
-    "",
-    "\u5B50\u547D\u4EE4:",
-    "  platforms    \u5217\u51FA\u652F\u6301\u7684\u68C0\u6D4B/\u6539\u5199\u5E73\u53F0\uFF08\u77E5\u7F51\u3001\u7EF4\u666E\u3001\u4E07\u65B9\u3001Turnitin \u7B49\uFF09",
-    "  text         \u6587\u672C\u964DAI / \u964D\u91CD\uFF08SSE \u6D41\u5F0F\u6539\u5199\uFF0C\u652F\u6301 --text / --file / --stdin\uFF09",
-    "  request      \u6309 requestId \u6062\u590D/\u67E5\u8BE2\u6587\u672C\u6539\u5199\u7ED3\u679C\uFF08\u907F\u514D\u91CD\u590D\u6263\u8D39\uFF09",
-    "  file-quote   \u6587\u6863\u6539\u5199\u524D\u8BE2\u4EF7\uFF08.docx / .txt\uFF0C\u8FD4\u56DE\u63D0\u53D6\u5B57\u6570\u3001\u8D39\u7528\u4E0E\u4F59\u989D\u6821\u9A8C\uFF09",
-    "  file         \u63D0\u4EA4\u6587\u6863\u964DAI / \u964D\u91CD\u4EFB\u52A1\uFF08\u652F\u6301 --wait \u8F6E\u8BE2\u5E76 --out \u81EA\u52A8\u4E0B\u8F7D\uFF09",
-    "  file-request \u6309 requestId \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1",
-    "  job-status   \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1\u72B6\u6001\uFF08\u9700 --job-id \u4E0E --access-token\uFF0C\u6216 --status-url\uFF09",
-    "  active       \u67E5\u8BE2\u5F53\u524D\u7528\u6237\u662F\u5426\u6709\u6B63\u5728\u6267\u884C\u7684\u6587\u6863\u4EFB\u52A1\u9501",
-    "  history      \u67E5\u770B\u6539\u5199\u5386\u53F2\u8BB0\u5F55",
-    "  download     \u4E0B\u8F7D\u5DF2\u5B8C\u6210\u7684\u6539\u5199\u7ED3\u679C\u6587\u4EF6\uFF08--record-id \u6216 --url\uFF09",
-    "",
-    "\u5E38\u7528\u53C2\u6570:",
-    "  --type <aigc|dedup|both>               \u6539\u5199\u7C7B\u578B\uFF1Aaigc=\u964DAI\uFF0Cdedup=\u964D\u91CD\uFF0Cboth=\u53CC\u964D",
-    "  --platform <cnki|cqvip|wanfang|...>    \u76EE\u6807\u5E73\u53F0\uFF08\u652F\u6301\u4E2D\u6587\u522B\u540D\u5982 \u77E5\u7F51/\u7EF4\u666E\uFF09",
-    "  --lang <zh|en>                         \u8BED\u8A00\uFF08\u9ED8\u8BA4 zh\uFF09",
-    "  --strength <default|standard|professional> \u6539\u5199\u5F3A\u5EA6\uFF08\u9ED8\u8BA4 standard\uFF09",
-    "  --request-id <id>                      \u5E42\u7B49\u8BF7\u6C42\u7F16\u53F7\uFF08\u4E0D\u4F20\u5219\u81EA\u52A8\u751F\u6210\uFF09",
-    "",
-    "\u793A\u4F8B:",
-    "  csh rewrite file-quote --file ./paper.docx --json",
-    "  csh rewrite file --file ./paper.docx --type aigc --platform cnki --wait --out ./paper_rewritten.docx",
-    "  csh rewrite text --type both --platform cnki --text '\u5F85\u6539\u5199\u5B66\u672F\u6BB5\u843D...' --json"
-  ].join("\n");
+function rewriteHelpText(sub) {
+  switch (sub) {
+    case "platforms":
+      return [
+        "\u7528\u6CD5: csh rewrite platforms [--json]",
+        "",
+        "\u5217\u51FA\u5168\u90E8 14 \u4E2A\u652F\u6301\u7684\u68C0\u6D4B/\u6539\u5199\u5E73\u53F0 Key \u4E0E\u4E2D\u6587\u522B\u540D\u3002"
+      ].join("\n");
+    case "text":
+      return [
+        "\u7528\u6CD5: csh rewrite text [options]",
+        "",
+        "\u6587\u672C\u6D41\u5F0F\u964DAI / \u964D\u91CD\uFF0820\u20132000 \u5B57\uFF09\uFF0C\u652F\u6301 --text / --file / --stdin \u8F93\u5165\u3002",
+        "",
+        "\u9009\u9879:",
+        "  --text <string>                            \u76F4\u63A5\u4F20\u5165\u5F85\u6539\u5199\u6587\u672C",
+        "  --file <path>                              \u4ECE\u672C\u5730\u6587\u672C\u6587\u4EF6\u8BFB\u53D6\u5185\u5BB9",
+        "  --stdin                                    \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\u5185\u5BB9",
+        "  --type <aigc|dedup|both>                   \u6539\u5199\u7C7B\u578B\uFF08\u9ED8\u8BA4 aigc\uFF09",
+        "  --platform <key|\u4E2D\u6587\u540D>                    \u76EE\u6807\u68C0\u6D4B\u5E73\u53F0\uFF08\u9ED8\u8BA4 cnki\uFF0C\u8FD0\u884C `csh rewrite platforms` \u770B\u5168\u90E8 14 \u4E2A\uFF09",
+        "  --lang <zh|en>                             \u8BED\u8A00\uFF08\u9ED8\u8BA4 zh\uFF09",
+        "  --strength <default|standard|professional> \u6539\u5199\u529B\u5EA6\uFF08\u9ED8\u8BA4 standard\uFF09",
+        "  --request-id <id>                          \u5E42\u7B49\u8BF7\u6C42\u7F16\u53F7\uFF08\u53EF\u9009\uFF09",
+        "  -o, --out <path>                           \u5C06\u6539\u5199\u7ED3\u679C\u5199\u5165\u672C\u5730\u6587\u4EF6",
+        "  --json                                     \u8F93\u51FA\u7ED3\u6784\u5316 JSON"
+      ].join("\n");
+    case "file-quote":
+      return [
+        "\u7528\u6CD5: csh rewrite file-quote --file <path> [--json]",
+        "",
+        "\u4E0A\u4F20\u5E76\u9884\u89E3\u6790 .docx / .txt \u6587\u6863\u5B57\u6570\uFF0C\u8FD4\u56DE\u6241\u5E73\u8BA1\u8D39\u6458\u8981 billingSummary\uFF08\u662F\u5426\u4F1A\u5458\u514D\u8D39\u3001\u5E94\u4ED8\u91D1\u989D\u3001\u4F59\u989D\u5DEE\u989D\u3001\u5145\u503C/\u4F1A\u5458\u94FE\u63A5\uFF09\u3002"
+      ].join("\n");
+    case "file":
+      return [
+        "\u7528\u6CD5: csh rewrite file --file <path> [options]",
+        "",
+        "\u63D0\u4EA4 .docx / .txt \u6574\u7BC7\u6587\u6863\u964DAI / \u964D\u91CD\u4EFB\u52A1\uFF08\u6700\u5927 30MB\uFF09\uFF0C\u652F\u6301 --wait \u8F6E\u8BE2\u5E76 --out \u81EA\u52A8\u4E0B\u8F7D\u3002",
+        "",
+        "\u9009\u9879:",
+        "  -f, --file <path>                          \u5F85\u5904\u7406\u6587\u6863\u8DEF\u5F84\uFF08.docx \u6216 .txt\uFF09",
+        "  --type <aigc|dedup|both>                   \u6539\u5199\u7C7B\u578B\uFF08\u9ED8\u8BA4 aigc\uFF09",
+        "  --platform <key|\u4E2D\u6587\u540D>                    \u76EE\u6807\u5E73\u53F0\uFF08\u9ED8\u8BA4 cnki\uFF0C\u5171 14 \u4E2A\u5E73\u53F0\u53EF\u9009\uFF09",
+        "  --lang <zh|en>                             \u8BED\u8A00\uFF08\u9ED8\u8BA4 zh\uFF09",
+        "  --strength <default|standard|professional> \u6539\u5199\u529B\u5EA6\uFF08\u9ED8\u8BA4 standard\uFF09",
+        "  --request-id <id>                          \u5E42\u7B49\u8BF7\u6C42\u7F16\u53F7\uFF08\u65AD\u7EBF\u6062\u590D\u65F6\u590D\u7528\uFF09",
+        "  --wait                                     \u963B\u585E\u8F6E\u8BE2\u76F4\u5230\u4EFB\u52A1\u7EC8\u6001",
+        "  --poll-interval <\u79D2>                       \u8F6E\u8BE2\u95F4\u9694\uFF08\u9ED8\u8BA4 5\uFF0C\u6700\u5C0F 2\uFF09",
+        "  --timeout <\u79D2>                             \u6700\u5927\u7B49\u5F85\u8D85\u65F6\uFF08\u9ED8\u8BA4 900\uFF09",
+        "  -o, --out <path>                           \u5B8C\u6210\u540E\u4E0B\u8F7D\u4FDD\u5B58\u8DEF\u5F84\uFF08\u6587\u4EF6\u6216\u76EE\u5F55\uFF09",
+        "  --json                                     \u8F93\u51FA\u7ED3\u6784\u5316 JSON\uFF08\u542B rewriteRecordId / jobId / downloadUrl\uFF09"
+      ].join("\n");
+    case "file-request":
+      return [
+        "\u7528\u6CD5: csh rewrite file-request <requestId> [--json]",
+        "\u6216:   csh rewrite file-request --request-id <requestId> [--json]",
+        "",
+        "\u6309\u539F requestId \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1\u7684\u6700\u65B0\u72B6\u6001\u3001rewriteRecordId \u4E0E result.downloadUrl\uFF08\u65AD\u7EBF/\u8D85\u65F6\u6062\u590D\u9996\u9009\uFF0C\u7EDD\u4E0D\u91CD\u590D\u6263\u8D39\uFF09\u3002"
+      ].join("\n");
+    case "request":
+      return [
+        "\u7528\u6CD5: csh rewrite request <requestId> [--json]",
+        "",
+        "\u6309\u539F requestId \u67E5\u8BE2/\u6062\u590D\u6587\u672C\u6539\u5199\u7ED3\u679C\u3002"
+      ].join("\n");
+    case "job-status":
+      return [
+        "\u7528\u6CD5: csh rewrite job-status --status-url <url> [--json]",
+        "\u6216:   csh rewrite job-status --job-id <id> --access-token <token> [--json]",
+        "",
+        "\u6309 jobId + accessToken \u6216 statusUrl \u8F6E\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1\u8FDB\u5EA6\u4E0E\u7ED3\u679C\u3002"
+      ].join("\n");
+    case "history":
+      return [
+        "\u7528\u6CD5: csh rewrite history [--type all|text|file] [--page 1] [--page-size 10] [--search \u5173\u952E\u8BCD] [--json]",
+        "",
+        "\u67E5\u8BE2\u6539\u5199\u5386\u53F2\u8BB0\u5F55\uFF08\u8FD4\u56DE\u6BCF\u6761\u8BB0\u5F55\u7684\u6570\u5B57 id\uFF0C\u53EF\u7528\u4E8E `csh rewrite download --record-id <id>`\uFF09\u3002"
+      ].join("\n");
+    case "download":
+      return [
+        "\u7528\u6CD5: csh rewrite download --record-id <\u5386\u53F2\u8BB0\u5F55\u6570\u5B57ID> --out <\u4FDD\u5B58\u8DEF\u5F84> [--json]",
+        "\u6216:   csh rewrite download --url <downloadUrl> --out <\u4FDD\u5B58\u8DEF\u5F84> [--json]",
+        "",
+        "\u4E0B\u8F7D\u5DF2\u5B8C\u6210\u7684\u6587\u6863\u6539\u5199\u6210\u54C1\u3002",
+        "\u6CE8\u610F\uFF1A--record-id \u5FC5\u987B\u662F\u6570\u5B57\u578B rewriteRecordId\uFF08\u6765\u81EA `rewrite file` \u8FD4\u56DE\u503C\u6216 `rewrite history`\uFF09\uFF0C\u4E0D\u662F\u4E0A\u6E38 UUID fileId\u3002"
+      ].join("\n");
+    case "active":
+      return [
+        "\u7528\u6CD5: csh rewrite active [--json]",
+        "",
+        "\u68C0\u67E5\u5F53\u524D\u8D26\u53F7\u662F\u5426\u5B58\u5728\u6B63\u5728\u8FD0\u884C\u4E2D\u7684\u6587\u6863\u4EFB\u52A1\u9501\u3002"
+      ].join("\n");
+    default:
+      return [
+        "\u7528\u6CD5: csh rewrite <subcommand> [options]   (\u964DAI / \u964D\u91CD)",
+        "",
+        "\u5B50\u547D\u4EE4:",
+        "  platforms    \u5217\u51FA\u5168\u90E8 14 \u4E2A\u652F\u6301\u7684\u68C0\u6D4B/\u6539\u5199\u5E73\u53F0",
+        "  text         \u6587\u672C\u964DAI / \u964D\u91CD\uFF08SSE \u6D41\u5F0F\u6539\u5199\uFF0C\u652F\u6301 --text / --file / --stdin\uFF09",
+        "  request      \u6309 requestId \u6062\u590D/\u67E5\u8BE2\u6587\u672C\u6539\u5199\u7ED3\u679C\uFF08\u907F\u514D\u91CD\u590D\u6263\u8D39\uFF09",
+        "  file-quote   \u6587\u6863\u6539\u5199\u524D\u8BE2\u4EF7\uFF08.docx / .txt\uFF0C\u8FD4\u56DE\u63D0\u53D6\u5B57\u6570\u4E0E billingSummary\uFF09",
+        "  file         \u63D0\u4EA4\u6587\u6863\u964DAI / \u964D\u91CD\u4EFB\u52A1\uFF08\u652F\u6301 --wait \u8F6E\u8BE2\u5E76 --out \u81EA\u52A8\u4E0B\u8F7D\uFF09",
+        "  file-request \u6309 requestId \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1",
+        "  job-status   \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1\u72B6\u6001\uFF08\u9700 --job-id \u4E0E --access-token\uFF0C\u6216 --status-url\uFF09",
+        "  active       \u67E5\u8BE2\u5F53\u524D\u7528\u6237\u662F\u5426\u6709\u6B63\u5728\u6267\u884C\u7684\u6587\u6863\u4EFB\u52A1\u9501",
+        "  history      \u67E5\u770B\u6539\u5199\u5386\u53F2\u8BB0\u5F55\uFF08\u542B\u6570\u5B57\u578B rewriteRecordId\uFF09",
+        "  download     \u4E0B\u8F7D\u5DF2\u5B8C\u6210\u7684\u6539\u5199\u7ED3\u679C\u6587\u4EF6\uFF08--record-id <\u6570\u5B57ID> \u6216 --url\uFF09",
+        "",
+        "\u63D0\u793A: \u8FD0\u884C `csh rewrite <subcommand> --help` \u67E5\u770B\u5177\u4F53\u5B50\u547D\u4EE4\u53C2\u6570\u4E0E\u793A\u4F8B\u3002"
+      ].join("\n");
+  }
 }
 async function runRewriteCommand(ctx) {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
-    process.stdout.write(`${rewriteHelpText()}
+    process.stdout.write(`${rewriteHelpText(ctx.args.positionals[2])}
 `);
     return;
   }
@@ -1622,8 +1854,8 @@ async function runRewriteCommand(ctx) {
     );
     return;
   }
-  const client = createAuthedClient2(ctx);
   if (sub === "active") {
+    const client = createAuthedClient2(ctx);
     const { data } = await client.requestJson(
       "/api/rewrite/file/active-task"
     );
@@ -1633,6 +1865,7 @@ async function runRewriteCommand(ctx) {
   }
   if (sub === "request") {
     const requestId = ctx.args.positionals[2] || requireStringFlag(ctx.args.flags, "request-id", "\u8BF7\u6C42\u7F16\u53F7");
+    const client = createAuthedClient2(ctx);
     const { data } = await client.requestJson(
       `/api/rewrite/requests/${encodeURIComponent(requestId)}`
     );
@@ -1642,6 +1875,7 @@ async function runRewriteCommand(ctx) {
   }
   if (sub === "file-request") {
     const requestId = ctx.args.positionals[2] || requireStringFlag(ctx.args.flags, "request-id", "\u8BF7\u6C42\u7F16\u53F7");
+    const client = createAuthedClient2(ctx);
     const { data } = await client.requestJson(
       `/api/rewrite/file/requests/${encodeURIComponent(requestId)}`
     );
@@ -1651,6 +1885,19 @@ async function runRewriteCommand(ctx) {
   }
   if (sub === "text") {
     const text = await readTextInput(ctx.args.flags);
+    const wordCount = countDocumentWords(text);
+    if (wordCount < TEXT_REWRITE_MIN_CHARS) {
+      throw new CliError(
+        `\u6587\u672C\u957F\u5EA6\u81F3\u5C11\u9700\u8981 ${TEXT_REWRITE_MIN_CHARS} \u5B57\uFF08\u5F53\u524D\u7EA6 ${wordCount} \u5B57\uFF09`,
+        { code: "TEXT_TOO_SHORT", exitCode: EXIT_CODES.USAGE_ERROR }
+      );
+    }
+    if (wordCount > TEXT_REWRITE_MAX_CHARS) {
+      throw new CliError(
+        `\u5355\u6B21\u6587\u672C\u6539\u5199\u6700\u591A\u652F\u6301 ${TEXT_REWRITE_MAX_CHARS} \u5B57\uFF08\u5F53\u524D\u7EA6 ${wordCount} \u5B57\uFF09\uFF1B\u957F\u7BC7\u6587\u6863\u8BF7\u6539\u7528 \`csh rewrite file --file <path> --wait --out <\u4FDD\u5B58\u8DEF\u5F84>\``,
+        { code: "TEXT_TOO_LONG", exitCode: EXIT_CODES.USAGE_ERROR }
+      );
+    }
     const rewriteType = getStringFlag(ctx.args.flags, "type") || "aigc";
     if (!REWRITE_TYPES.has(rewriteType)) {
       throw new CliError(
@@ -1677,6 +1924,7 @@ async function runRewriteCommand(ctx) {
     }
     const requestId = getStringFlag(ctx.args.flags, "request-id") || `cli_${randomUUID2()}`;
     const outPath = getStringFlag(ctx.args.flags, "out");
+    const client = createAuthedClient2(ctx);
     logProgress(
       ctx.output,
       `\u5F00\u59CB\u6587\u672C\u6539\u5199\uFF08type=${rewriteType}, platform=${platform}, lang=${language}, strength=${strength}, requestId=${requestId}\uFF09...`
@@ -1752,6 +2000,7 @@ async function runRewriteCommand(ctx) {
         "\u5F85\u6539\u5199\u7684 .docx \u6216 .txt \u6587\u4EF6\u8DEF\u5F84"
       )
     );
+    const client = createAuthedClient2(ctx);
     const { data } = await client.uploadFileJson("/api/rewrite/file/quote", filePath);
     const rawQuote = data.data ?? data;
     const isMemberFree = rawQuote.hasActiveSubscription === true || rawQuote.walletAccess === "member";
@@ -1759,10 +2008,25 @@ async function runRewriteCommand(ctx) {
     const rechargeUrl = `${client.baseUrl}/payment/wallet`;
     const packagesUrl = `${client.baseUrl}/payment/packages`;
     const billingGuidance = isMemberFree ? "\u5F53\u524D\u8D26\u53F7\u5728\u4F1A\u5458\u65F6\u957F\u6709\u6548\u671F\u5185\uFF0C\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u5747\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\uFF09\u3002" : servicePriceFen > 0 ? "\u5F53\u524D\u8D26\u53F7\u4E0D\u5728\u4F1A\u5458\u6709\u6548\u671F\u5185\uFF0C\u672C\u6B21\u6309\u975E\u4F1A\u5458\u94B1\u5305\u8BA1\u8D39\uFF1B\u5982\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\uFF0C\u6709\u6548\u671F\u5185\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u5747\u514D\u8D39\u4E0D\u6263\u94B1\u5305\u3002" : "\u5F53\u524D\u4EFB\u52A1\u514D\u8D39\uFF0C\u65E0\u9700\u6263\u8D39\u3002";
+    const walletAvailableFen = typeof rawQuote.walletAvailableFen === "number" ? rawQuote.walletAvailableFen : null;
+    const payableFen = isMemberFree ? 0 : Math.max(0, servicePriceFen);
+    const shortfallFen = !isMemberFree && walletAvailableFen !== null && payableFen > walletAvailableFen ? payableFen - walletAvailableFen : 0;
+    const billingSummary = {
+      mode: isMemberFree ? "member_free" : payableFen > 0 ? "wallet" : "free",
+      isMemberFree,
+      payableFen,
+      payableYuan: (payableFen / 100).toFixed(2),
+      walletAvailableFen,
+      shortfallFen,
+      shortfallYuan: (shortfallFen / 100).toFixed(2),
+      sufficient: Boolean(rawQuote.sufficient),
+      advice: billingGuidance
+    };
     const quote = {
       ...rawQuote,
       isMemberFree,
       billingGuidance,
+      billingSummary,
       rechargeUrl,
       packagesUrl
     };
@@ -1824,6 +2088,7 @@ async function runRewriteCommand(ctx) {
       30,
       getNumberFlag(ctx.args.flags, "timeout") ?? 900
     );
+    const client = createAuthedClient2(ctx);
     const { data: created } = await client.uploadFileJson("/api/rewrite/file/jobs", filePath, {
       rewriteType,
       platform,
@@ -1885,21 +2150,45 @@ async function runRewriteCommand(ctx) {
       });
     }
     const resultObj = latest.result;
+    const resolvedRewriteRecordId = latest.rewriteRecordId ?? jobInfo.rewriteRecordId ?? null;
     let savedPath;
     if (outPath && resultObj?.downloadUrl) {
-      const downloaded = await client.downloadFile(resultObj.downloadUrl, {
-        fallbackFilename: resultObj.filename || "rewritten.docx"
-      });
-      const dest = resolveDownloadDestination(outPath, downloaded.filename);
-      savedPath = writeOutputFile(dest, downloaded.buffer);
+      try {
+        const downloaded = await client.downloadFile(resultObj.downloadUrl, {
+          fallbackFilename: resultObj.filename || "rewritten.docx"
+        });
+        const dest = resolveDownloadDestination(outPath, downloaded.filename);
+        savedPath = writeOutputFile(dest, downloaded.buffer);
+      } catch (downloadErr) {
+        const dlMsg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+        const dlCode = downloadErr instanceof CliError ? downloadErr.code : "DOWNLOAD_FAILED";
+        const dlExit = downloadErr instanceof CliError ? downloadErr.exitCode : EXIT_CODES.GENERAL_ERROR;
+        throw new CliError(
+          `\u6587\u6863\u6539\u5199\u5DF2\u5B8C\u6210\uFF0C\u4F46\u4E0B\u8F7D\u7ED3\u679C\u6587\u4EF6\u5931\u8D25\uFF1A${dlMsg}\uFF08\u53EF\u4F7F\u7528 --request-id ${requestId} \u67E5\u8BE2\u6216\u6309 rewriteRecordId/downloadUrl \u91CD\u8BD5\u4E0B\u8F7D\uFF09`,
+          {
+            code: dlCode,
+            exitCode: dlExit,
+            details: {
+              requestId,
+              jobId: latest.jobId ?? jobInfo.jobId ?? null,
+              rewriteRecordId: resolvedRewriteRecordId,
+              downloadUrl: resultObj.downloadUrl,
+              filename: resultObj.filename ?? null,
+              latest
+            }
+          }
+        );
+      }
     }
     const finalPayload = {
-      requestId,
       ...latest,
+      requestId,
+      rewriteRecordId: resolvedRewriteRecordId,
       ...savedPath ? { savedPath } : {}
     };
     emitResult(ctx.output, finalPayload, [
       `\u6587\u6863\u6539\u5199\u5B8C\u6210\uFF1AjobId=${String(latest.jobId ?? jobInfo.jobId ?? "-")}`,
+      ...resolvedRewriteRecordId ? [`\u5386\u53F2\u8BB0\u5F55 ID (rewriteRecordId)\uFF1A${String(resolvedRewriteRecordId)}`] : [],
       ...resultObj?.downloadUrl ? [`\u4E0B\u8F7D\u5730\u5740\uFF1A${resultObj.downloadUrl}`] : [],
       ...savedPath ? [`\u5DF2\u4FDD\u5B58\u5230\uFF1A${savedPath}`] : []
     ]);
@@ -1919,6 +2208,7 @@ async function runRewriteCommand(ctx) {
       );
       targetPath = `/api/rewrite/jobs/${encodeURIComponent(jobId)}?accessToken=${encodeURIComponent(accessToken)}`;
     }
+    const client = createAuthedClient2(ctx);
     const { data } = await client.requestJson(targetPath);
     const payload = data.data ?? data;
     emitResult(ctx.output, payload, [JSON.stringify(payload, null, 2)]);
@@ -1928,7 +2218,14 @@ async function runRewriteCommand(ctx) {
     const page = getNumberFlag(ctx.args.flags, "page") ?? 1;
     const pageSize = getNumberFlag(ctx.args.flags, "page-size") ?? 10;
     const recordType = getStringFlag(ctx.args.flags, "type") || "all";
+    if (!["all", "text", "file"].includes(recordType)) {
+      throw new CliError(
+        `\u65E0\u6548\u7684 --type "${recordType}"\uFF0C\u53EF\u9009\uFF1Aall\u3001text\u3001file`,
+        { code: "INVALID_HISTORY_TYPE", exitCode: EXIT_CODES.USAGE_ERROR }
+      );
+    }
     const search = getStringFlag(ctx.args.flags, "search");
+    const client = createAuthedClient2(ctx);
     const { data } = await client.trpcQuery(
       "rewrite.history",
       {
@@ -1942,15 +2239,25 @@ async function runRewriteCommand(ctx) {
     return;
   }
   if (sub === "download") {
-    const recordId = getStringFlag(ctx.args.flags, "record-id");
-    const rawUrl = getStringFlag(ctx.args.flags, "url");
+    const recordId = getStringFlag(ctx.args.flags, "record-id")?.trim();
+    const rawUrl = getStringFlag(ctx.args.flags, "url")?.trim();
     const outPath = requireStringFlag(ctx.args.flags, "out", "\u4FDD\u5B58\u8DEF\u5F84");
     if (!recordId && !rawUrl) {
-      throw new CliError("\u8BF7\u63D0\u4F9B --record-id <\u8BB0\u5F55ID> \u6216 --url <\u4E0B\u8F7D\u5730\u5740>", {
+      throw new CliError("\u8BF7\u63D0\u4F9B --record-id <\u5386\u53F2\u8BB0\u5F55\u6570\u5B57ID> \u6216 --url <\u4E0B\u8F7D\u5730\u5740>", {
         code: "DOWNLOAD_SOURCE_REQUIRED",
         exitCode: EXIT_CODES.USAGE_ERROR
       });
     }
+    if (recordId && !/^[1-9]\d*$/.test(recordId)) {
+      throw new CliError(
+        `--record-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\u5386\u53F2\u8BB0\u5F55 ID\uFF08\u6536\u5230 "${recordId}"\uFF09\uFF1B\u8BF7\u4ECE \`csh rewrite file\` \u8FD4\u56DE\u7684 rewriteRecordId \u6216 \`csh rewrite history --type file\` \u83B7\u53D6\u6570\u5B57 ID\uFF0C\u52FF\u4F20\u4E0A\u6E38 UUID fileId\uFF1B\u4E5F\u53EF\u6539\u7528 \`--url <downloadUrl>\``,
+        {
+          code: "INVALID_RECORD_ID",
+          exitCode: EXIT_CODES.USAGE_ERROR
+        }
+      );
+    }
+    const client = createAuthedClient2(ctx);
     const targetUrl = rawUrl || `/api/rewrite/records/${encodeURIComponent(recordId)}/download`;
     const downloaded = await client.downloadFile(targetUrl, {
       fallbackFilename: recordId ? `rewrite_${recordId}.docx` : "rewrite.docx"
@@ -1996,10 +2303,13 @@ function createAuthedClient3(ctx) {
     token: ctx.tokenOverride
   });
   if (!conn.token) {
-    throw new CliError("\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth login` \u6216 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR
-    });
+    throw new CliError(
+      "\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth qr-login`\uFF08\u5FAE\u4FE1\u626B\u7801\uFF09\u3001`csh auth login` \u6216 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR
+      }
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,
@@ -2007,37 +2317,64 @@ function createAuthedClient3(ctx) {
     fetchImpl: ctx.fetchImpl
   });
 }
-function detectHelpText() {
-  return [
-    "\u7528\u6CD5: csh detect <subcommand> [options]   (\u67E5AI / AIGC \u68C0\u6D4B)",
-    "",
-    "\u5B50\u547D\u4EE4:",
-    "  text-quote   \u6587\u672C AIGC \u68C0\u6D4B\u8BE2\u4EF7\uFF08\u6700\u591A 2000 \u5B57\uFF09",
-    "  text         \u6587\u672C AIGC \u68C0\u6D4B\uFF08\u652F\u6301 --text / --file / --stdin\uFF09",
-    "  file-quote   \u6587\u6863 AIGC \u68C0\u6D4B\u8BE2\u4EF7\uFF08.docx / .txt\uFF09",
-    "  file         \u63D0\u4EA4\u6587\u6863 AIGC \u68C0\u6D4B\u4EFB\u52A1\uFF08\u652F\u6301 --wait \u8F6E\u8BE2\u5E76 --out \u81EA\u52A8\u4E0B\u8F7D\u62A5\u544A\uFF09",
-    "  file-status  \u67E5\u8BE2\u6587\u6863 AIGC \u68C0\u6D4B\u4EFB\u52A1\u72B6\u6001\uFF08--task-id\uFF09",
-    "  request      \u6309 requestId \u6062\u590D/\u67E5\u8BE2\u6587\u672C\u68C0\u6D4B\u7ED3\u679C",
-    "  history      \u67E5\u770B AIGC \u68C0\u6D4B\u5386\u53F2\uFF08--mode text|file\uFF09",
-    "  download     \u4E0B\u8F7D\u68C0\u6D4B\u62A5\u544A\uFF08--url <report.url> --out <\u8DEF\u5F84>\uFF09",
-    "",
-    "\u793A\u4F8B:",
-    "  csh detect text-quote --text '\u5F85\u68C0\u6D4B\u6BB5\u843D...' --json",
-    "  csh detect text --platform cnki --lang zh --text '\u5F85\u68C0\u6D4B\u6BB5\u843D...' --json",
-    "  csh detect file-quote --file ./paper.docx --json",
-    "  csh detect file --file ./paper.docx --platform cnki --wait --out ./report.zip"
-  ].join("\n");
+function detectHelpText(sub) {
+  switch (sub) {
+    case "file-quote":
+      return [
+        "\u7528\u6CD5: csh detect file-quote --file <path> [--json]",
+        "",
+        "\u4E0A\u4F20\u5E76\u9884\u89E3\u6790 .docx / .txt \u6587\u6863\u5B57\u6570\u4E0E AIGC \u68C0\u6D4B\u8D39\u7528/\u989D\u5EA6\u3002"
+      ].join("\n");
+    case "file":
+      return [
+        "\u7528\u6CD5: csh detect file --file <path> [--platform cnki] [--lang zh] [--wait] [--out ./report.zip] [--json]",
+        "",
+        "\u63D0\u4EA4 .docx / .txt \u6587\u6863 AIGC \u68C0\u6D4B\u4EFB\u52A1\uFF08\u6700\u5927 30MB\uFF09\uFF0C\u652F\u6301 --wait \u81EA\u52A8\u8F6E\u8BE2\u5E76\u4E0B\u8F7D\u62A5\u544A\u538B\u7F29\u5305\u3002"
+      ].join("\n");
+    case "text-quote":
+      return [
+        "\u7528\u6CD5: csh detect text-quote (--text <\u6587\u672C> | --file <path> | --stdin) [--json]",
+        "",
+        "\u9884\u4F30 2000 \u5B57\u4EE5\u5185\u6587\u672C AIGC \u68C0\u6D4B\u8D39\u7528\u4E0E\u989D\u5EA6\u3002"
+      ].join("\n");
+    case "text":
+      return [
+        "\u7528\u6CD5: csh detect text (--text <\u6587\u672C> | --file <path> | --stdin) [--platform cnki] [--lang zh] [--json]",
+        "",
+        "\u5BF9 2000 \u5B57\u4EE5\u5185\u6587\u672C\u6267\u884C\u5B9E\u65F6 AIGC \u68C0\u6D4B\u3002"
+      ].join("\n");
+    default:
+      return [
+        "\u7528\u6CD5: csh detect <subcommand> [options]   (\u67E5AI / AIGC \u68C0\u6D4B)",
+        "",
+        "\u5B50\u547D\u4EE4:",
+        "  text-quote   \u6587\u672C AIGC \u68C0\u6D4B\u8BE2\u4EF7\uFF08\u6700\u591A 2000 \u5B57\uFF09",
+        "  text         \u6587\u672C AIGC \u68C0\u6D4B\uFF08\u652F\u6301 --text / --file / --stdin\uFF09",
+        "  file-quote   \u6587\u6863 AIGC \u68C0\u6D4B\u8BE2\u4EF7\uFF08.docx / .txt\uFF09",
+        "  file         \u63D0\u4EA4\u6587\u6863 AIGC \u68C0\u6D4B\u4EFB\u52A1\uFF08\u652F\u6301 --wait \u8F6E\u8BE2\u5E76 --out \u81EA\u52A8\u4E0B\u8F7D\u62A5\u544A\uFF09",
+        "  file-status  \u67E5\u8BE2\u6587\u6863 AIGC \u68C0\u6D4B\u4EFB\u52A1\u72B6\u6001\uFF08--task-id\uFF09",
+        "  request      \u6309 requestId \u6062\u590D/\u67E5\u8BE2\u6587\u672C\u68C0\u6D4B\u7ED3\u679C",
+        "  history      \u67E5\u770B AIGC \u68C0\u6D4B\u5386\u53F2\uFF08--mode text|file\uFF09",
+        "  download     \u4E0B\u8F7D\u68C0\u6D4B\u62A5\u544A\uFF08--url <report.url> --out <\u8DEF\u5F84>\uFF09",
+        "",
+        "\u793A\u4F8B:",
+        "  csh detect text-quote --text '\u5F85\u68C0\u6D4B\u6BB5\u843D...' --json",
+        "  csh detect text --platform cnki --lang zh --text '\u5F85\u68C0\u6D4B\u6BB5\u843D...' --json",
+        "  csh detect file-quote --file ./paper.docx --json",
+        "  csh detect file --file ./paper.docx --platform cnki --wait --out ./report.zip"
+      ].join("\n");
+  }
 }
 async function runDetectCommand(ctx) {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
-    process.stdout.write(`${detectHelpText()}
+    process.stdout.write(`${detectHelpText(ctx.args.positionals[2])}
 `);
     return;
   }
-  const client = createAuthedClient3(ctx);
   if (sub === "text-quote") {
     const text = await readTextInput(ctx.args.flags);
+    const client = createAuthedClient3(ctx);
     const { data } = await client.requestJson("/api/rewrite/detect/aigc/text/quote", {
       method: "POST",
       body: { text }
@@ -2068,6 +2405,7 @@ async function runDetectCommand(ctx) {
       });
     }
     const requestId = getStringFlag(ctx.args.flags, "request-id") || `cli_${randomUUID3()}`;
+    const client = createAuthedClient3(ctx);
     const { data } = await client.requestJson("/api/rewrite/detect/aigc/text", {
       method: "POST",
       body: { text, platform, language, requestId },
@@ -2088,6 +2426,7 @@ async function runDetectCommand(ctx) {
   }
   if (sub === "request") {
     const requestId = ctx.args.positionals[2] || requireStringFlag(ctx.args.flags, "request-id", "\u8BF7\u6C42\u7F16\u53F7");
+    const client = createAuthedClient3(ctx);
     const { data } = await client.requestJson(
       `/api/rewrite/detect/requests/${encodeURIComponent(requestId)}`
     );
@@ -2103,6 +2442,7 @@ async function runDetectCommand(ctx) {
         "\u5F85\u68C0\u6D4B\u7684 .docx \u6216 .txt \u6587\u4EF6\u8DEF\u5F84"
       )
     );
+    const client = createAuthedClient3(ctx);
     const { data } = await client.uploadFileJson("/api/rewrite/detect/aigc/file/quote", filePath);
     const quote = {
       ...data.data ?? data,
@@ -2147,6 +2487,7 @@ async function runDetectCommand(ctx) {
       30,
       getNumberFlag(ctx.args.flags, "timeout") ?? 900
     );
+    const client = createAuthedClient3(ctx);
     const { data: created } = await client.uploadFileJson("/api/rewrite/detect/aigc/file", filePath, {
       platform,
       language,
@@ -2224,6 +2565,7 @@ async function runDetectCommand(ctx) {
   }
   if (sub === "file-status") {
     const taskId = ctx.args.positionals[2] || requireStringFlag(ctx.args.flags, "task-id", "\u6587\u4EF6\u68C0\u6D4B\u4EFB\u52A1 ID");
+    const client = createAuthedClient3(ctx);
     const { data } = await client.requestJson(
       `/api/rewrite/detect/aigc/file/jobs/${encodeURIComponent(taskId)}`
     );
@@ -2240,6 +2582,7 @@ async function runDetectCommand(ctx) {
       });
     }
     const limit = getNumberFlag(ctx.args.flags, "limit") ?? 10;
+    const client = createAuthedClient3(ctx);
     const { data } = await client.requestJson(
       `/api/rewrite/detect/history?mode=${encodeURIComponent(mode)}&limit=${encodeURIComponent(String(limit))}`
     );
@@ -2254,6 +2597,7 @@ async function runDetectCommand(ctx) {
       "\u68C0\u6D4B\u62A5\u544A\u4E0B\u8F7D\u5730\u5740\uFF08report.url\uFF09"
     );
     const outPath = requireStringFlag(ctx.args.flags, "out", "\u672C\u5730\u4FDD\u5B58\u8DEF\u5F84");
+    const client = createAuthedClient3(ctx);
     const downloaded = await client.downloadFile(reportUrl, {
       fallbackFilename: "AIGC\u68C0\u6D4B\u62A5\u544A.zip"
     });
@@ -2611,7 +2955,7 @@ function doctorHelpText() {
   return [
     "\u7528\u6CD5: csh doctor [options]",
     "",
-    "\u4E00\u952E\u8BCA\u65AD CLI \u7248\u672C\u3001\u5B98\u7F51\u8FDE\u901A\u6027\u3001\u767B\u5F55\u6001\u3001\u94B1\u5305\u4F59\u989D\u4E0E\u672C\u673A Skill \u5B89\u88C5\u72B6\u6001\u3002"
+    "\u4E00\u952E\u8BCA\u65AD CLI \u7248\u672C\u3001\u5B98\u7F51\u8FDE\u901A\u6027\u3001\u767B\u5F55\u6001\u3001\u4F1A\u5458\u65F6\u957F\u3001\u94B1\u5305\u4F59\u989D\u4E0E\u672C\u673A Skill \u5B89\u88C5\u72B6\u6001\u3002"
   ].join("\n");
 }
 async function runDoctorCommand(ctx, cliVersion) {
@@ -2630,6 +2974,7 @@ async function runDoctorCommand(ctx, cliVersion) {
   let reachable = false;
   let authenticated = false;
   let user = null;
+  let membership = null;
   let walletSummary = null;
   let connectivityError = null;
   try {
@@ -2642,13 +2987,10 @@ async function runDoctorCommand(ctx, cliVersion) {
     if (me) {
       authenticated = true;
       user = me;
+      membership = buildMembershipSummary(me, conn.baseUrl);
       const walletRes = await client.trpcQuery("wallet.overview", void 0, 1e4).catch(() => null);
       if (walletRes?.data) {
-        const wallet = "wallet" in walletRes.data && walletRes.data.wallet && typeof walletRes.data.wallet === "object" ? walletRes.data.wallet : walletRes.data;
-        walletSummary = {
-          availableFen: wallet.availableFen,
-          status: wallet.status
-        };
+        walletSummary = extractWalletOverviewSummary(walletRes.data);
       }
     }
   } catch (error) {
@@ -2690,6 +3032,8 @@ async function runDoctorCommand(ctx, cliVersion) {
     connectivityError,
     authenticated,
     user,
+    hasActiveSubscription: membership?.active ?? false,
+    membership,
     wallet: walletSummary,
     ...links,
     bundledSkillDir,
@@ -2701,6 +3045,7 @@ async function runDoctorCommand(ctx, cliVersion) {
     `\u914D\u7F6E\u6587\u4EF6: ${configPath}\uFF08${configExists ? "\u5DF2\u5B58\u5728" : "\u672A\u521B\u5EFA"}\uFF09`,
     `\u5B98\u7F51\u8FDE\u901A\u6027: ${reachable ? "\u6B63\u5E38" : `\u5931\u8D25\uFF08${connectivityError ?? "\u4E0D\u53EF\u8FBE"}\uFF09`}`,
     `\u767B\u5F55\u72B6\u6001: ${authenticated ? `\u5DF2\u767B\u5F55\uFF08${String(user?.name || user?.username || user?.id || "")}\uFF09` : "\u672A\u767B\u5F55 \u2192 \u8BF7\u8FD0\u884C csh auth qr-login"}`,
+    ...membership ? [`\u4F1A\u5458\u72B6\u6001: ${membership.label}`] : [],
     ...walletSummary ? [
       `\u94B1\u5305\u4F59\u989D: ${formatFenToYuan(walletSummary.availableFen)}\uFF08\u5145\u503C\uFF1A${links.rechargeUrl}\uFF09`
     ] : [],
@@ -2719,10 +3064,13 @@ function createAuthedClient4(ctx) {
     token: ctx.tokenOverride
   });
   if (!conn.token) {
-    throw new CliError("\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth login` \u6216 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR
-    });
+    throw new CliError(
+      "\u5F53\u524D\u672A\u767B\u5F55\uFF0C\u8BF7\u5148\u8FD0\u884C `csh auth qr-login`\uFF08\u5FAE\u4FE1\u626B\u7801\uFF09\u3001`csh auth login` \u6216 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR
+      }
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,
@@ -3393,10 +3741,10 @@ async function runUpgradeCommand(ctx, cliVersion) {
 }
 
 // packages/cli/src/cli.ts
-var CLI_VERSION = "0.1.3";
+var CLI_VERSION = "0.1.4";
 function rootHelpText() {
   return [
-    `\u521B\u4E09\u597D CLI (csh v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,
+    `\u521B\u4E09\u597D CLI (csh / chuangsanhao-cli v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,
     "",
     "\u7528\u6CD5: csh <group> <subcommand> [options]",
     "",
@@ -3454,7 +3802,8 @@ async function runCli(argv, options = {}) {
         update: upgradeHelpText
       };
       const targetGroup = group === "help" ? args.positionals[1] : group;
-      const text = targetGroup && targetGroup in helpByGroup ? helpByGroup[targetGroup]() : rootHelpText();
+      const targetSub = group === "help" ? args.positionals[2] : args.positionals[1];
+      const text = targetGroup && targetGroup in helpByGroup ? helpByGroup[targetGroup](targetSub) : rootHelpText();
       process.stdout.write(`${text}
 `);
       return EXIT_CODES.OK;

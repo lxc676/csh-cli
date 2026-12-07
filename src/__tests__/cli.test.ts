@@ -224,7 +224,7 @@ describe("csh CLI end-to-end command flows", () => {
         "--strength",
         "professional",
         "--text",
-        "这是一段需要降AI和降重的论文原文。",
+        "这是一段用于学术论文降AI与降重测试的完整中文研究背景段落内容。",
         "--out",
         outPath,
         "--json",
@@ -576,7 +576,9 @@ describe("csh CLI end-to-end command flows", () => {
     const { fetchImpl, requests } = createMockFetch((req) => {
       expect(req.url).toBe("https://c.cpaper.top/api/rewrite/stream");
       const parsed = JSON.parse(String(req.body));
-      expect(parsed.text).toBe("- 第一点：研究背景分析");
+      expect(parsed.text).toBe(
+        "- 第一点：研究背景分析与理论框架探讨在当前学术写作中具有重要意义。",
+      );
       return makeSseResponse([
         'event: error\ndata: {"code":"QUOTA_EXCEEDED","message":"当前账户余额不足，请先充值"}\n\n',
       ]);
@@ -590,7 +592,7 @@ describe("csh CLI end-to-end command flows", () => {
         "--platform",
         "cnki",
         "--text",
-        "- 第一点：研究背景分析",
+        "- 第一点：研究背景分析与理论框架探讨在当前学术写作中具有重要意义。",
         "--json",
       ],
       { fetchImpl },
@@ -617,17 +619,37 @@ describe("csh CLI end-to-end command flows", () => {
     expect(preflightCode).toBe(EXIT_CODES.USAGE_ERROR);
     expect((readJsonStdout().error as any).code).toBe("UNSUPPORTED_FILE_FORMAT");
 
-    // 4) doctor runs against default official origin
+    // 4) doctor runs against default official origin and unwraps real `{ summary }` wallet.overview shape
     stdoutChunks = [];
     const doctorMock = createMockFetch((req) => {
       if (req.url === "https://c.cpaper.top/api/trpc/auth.me") {
         return makeJsonResponse({
-          result: { data: { json: { id: 1, name: "Tester" } } },
+          result: {
+            data: {
+              json: {
+                id: 1,
+                name: "Tester",
+                subscriptionExpiry: "2099-01-01T00:00:00.000Z",
+              },
+            },
+          },
         });
       }
       if (req.url === "https://c.cpaper.top/api/trpc/wallet.overview") {
         return makeJsonResponse({
-          result: { data: { json: { wallet: { availableFen: 1200, status: "active" } } } },
+          result: {
+            data: {
+              json: {
+                summary: {
+                  availableFen: 1200,
+                  cashFrozenFen: 50,
+                  bonusFrozenFen: 25,
+                  status: "active",
+                },
+                transactions: [],
+              },
+            },
+          },
         });
       }
       return makeJsonResponse({ error: "unexpected" }, { status: 404 });
@@ -639,7 +661,23 @@ describe("csh CLI end-to-end command flows", () => {
     const doctorOut = readJsonStdout();
     expect((doctorOut.data as any).baseUrl).toBe("https://c.cpaper.top");
     expect((doctorOut.data as any).authenticated).toBe(true);
-    expect((doctorOut.data as any).wallet.availableFen).toBe(1200);
+    expect((doctorOut.data as any).hasActiveSubscription).toBe(true);
+    expect((doctorOut.data as any).wallet).toMatchObject({
+      availableFen: 1200,
+      frozenFen: 75,
+      status: "active",
+    });
+
+    // Also verify human-readable `account wallet` renders ¥12.00 instead of ¥0.00
+    stdoutChunks = [];
+    const walletHumanCode = await runCli(["account", "wallet"], {
+      fetchImpl: doctorMock.fetchImpl,
+    });
+    expect(walletHumanCode).toBe(EXIT_CODES.OK);
+    const walletHumanText = stdoutChunks.join("");
+    expect(walletHumanText).toContain("可用余额: 12.00 元");
+    expect(walletHumanText).toContain("冻结金额: 0.75 元");
+    expect(walletHumanText).toContain("会员状态: 有效");
   });
 
   it("enforces CLI security guards: safe browser URLs, Windows path sanitization, and HTTPS for non-local hosts", () => {
@@ -736,6 +774,15 @@ describe("csh CLI end-to-end command flows", () => {
     expect(quoteCode).toBe(EXIT_CODES.OK);
     const quoteOut = readJsonStdout();
     expect((quoteOut.data as any).isMemberFree).toBe(false);
+    expect((quoteOut.data as any).billingSummary).toMatchObject({
+      mode: "wallet",
+      isMemberFree: false,
+      payableFen: 740,
+      payableYuan: "7.40",
+      walletAvailableFen: 400,
+      shortfallFen: 340,
+      sufficient: false,
+    });
     expect((quoteOut.data as any).billingGuidance).toContain("会员时长套餐");
     expect((quoteOut.data as any).rechargeUrl).toBe(
       "https://c.cpaper.top/payment/wallet",
@@ -744,7 +791,7 @@ describe("csh CLI end-to-end command flows", () => {
       "https://c.cpaper.top/payment/packages",
     );
 
-    // 3) `csh account me --json` surfaces membership status
+    // 3) `csh account me --json` & `csh account membership --json`
     stdoutChunks = [];
     const meCode = await runCli(["account", "me", "--json"], {
       fetchImpl: mock.fetchImpl,
@@ -755,5 +802,235 @@ describe("csh CLI end-to-end command flows", () => {
     expect((meOut.data as any).packagesUrl).toBe(
       "https://c.cpaper.top/payment/packages",
     );
+
+    stdoutChunks = [];
+    const subCode = await runCli(["account", "membership", "--json"], {
+      fetchImpl: mock.fetchImpl,
+    });
+    expect(subCode).toBe(EXIT_CODES.OK);
+    const subOut = readJsonStdout();
+    expect((subOut.data as any).active).toBe(false);
+    expect((subOut.data as any).packagesUrl).toBe(
+      "https://c.cpaper.top/payment/packages",
+    );
+
+    // 4) Subcommand-specific --help prints focused subcommand docs
+    stdoutChunks = [];
+    const subHelpCode = await runCli(["rewrite", "file-request", "--help"]);
+    expect(subHelpCode).toBe(EXIT_CODES.OK);
+    const subHelpText = stdoutChunks.join("");
+    expect(subHelpText).toContain("csh rewrite file-request <requestId>");
+    expect(subHelpText).not.toContain("文本流式改写");
+
+    // 5) `rewrite file --wait --out` preserves jobId/rewriteRecordId/downloadUrl on download failure
+    stdoutChunks = [];
+    const dlFailMock = createMockFetch((req) => {
+      if (req.url === "https://c.cpaper.top/api/rewrite/file/jobs") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            jobId: "job-777",
+            rewriteRecordId: 8899,
+            status: "queued",
+            statusUrl: "/api/rewrite/jobs/job-777?accessToken=t1",
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/rewrite/jobs/job-777?accessToken=t1") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            jobId: "job-777",
+            rewriteRecordId: 8899,
+            status: "done",
+            progress: { current: 100, total: 100 },
+            result: {
+              fileId: "remote-uuid",
+              filename: "论文-降AI.docx",
+              downloadUrl: "/api/private-files/rewrite-results/9/result.docx",
+            },
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/private-files/rewrite-results/9/result.docx") {
+        return new Response("", { status: 404 });
+      }
+      return makeJsonResponse({ error: "unexpected" }, { status: 404 });
+    });
+    const outDoc = path.join(tempDir, "out.docx");
+    const dlFailCode = await runCli(
+      [
+        "rewrite",
+        "file",
+        "--file",
+        txtPath,
+        "--type",
+        "aigc",
+        "--platform",
+        "cnki",
+        "--request-id",
+        "req-dl-fail",
+        "--wait",
+        "--out",
+        outDoc,
+        "--json",
+      ],
+      { fetchImpl: dlFailMock.fetchImpl },
+    );
+    expect(dlFailCode).not.toBe(EXIT_CODES.OK);
+    const dlFailOut = readJsonStdout();
+    expect((dlFailOut.error as any).details).toMatchObject({
+      requestId: "req-dl-fail",
+      jobId: "job-777",
+      rewriteRecordId: 8899,
+      downloadUrl: "/api/private-files/rewrite-results/9/result.docx",
+    });
+  });
+
+  it("validates local inputs before auth, parses Express string error envelopes, and keeps rewriteRecordId on poll completion", async () => {
+    // Ensure logged out (no config file)
+    if (fs.existsSync(configPath)) fs.unlinkSync(configPath);
+    const badDoc = path.join(tempDir, "legacy-offline.doc");
+    fs.writeFileSync(badDoc, "legacy-doc-bytes");
+
+    // 1) Unsupported .doc fails with exit code 2 even when logged out
+    const docRewriteCode = await runCli([
+      "rewrite",
+      "file-quote",
+      "--file",
+      badDoc,
+      "--json",
+    ]);
+    expect(docRewriteCode).toBe(EXIT_CODES.USAGE_ERROR);
+    expect((readJsonStdout().error as any).code).toBe("UNSUPPORTED_FILE_FORMAT");
+
+    stdoutChunks = [];
+    const docDetectCode = await runCli([
+      "detect",
+      "file-quote",
+      "--file",
+      badDoc,
+      "--json",
+    ]);
+    expect(docDetectCode).toBe(EXIT_CODES.USAGE_ERROR);
+    expect((readJsonStdout().error as any).code).toBe("UNSUPPORTED_FILE_FORMAT");
+
+    // 2) UUID passed to --record-id fails locally with exit code 2
+    stdoutChunks = [];
+    const uuidCode = await runCli([
+      "rewrite",
+      "download",
+      "--record-id",
+      "6582775f-1234-5678-9abc-def012345678",
+      "--out",
+      path.join(tempDir, "bad.docx"),
+      "--json",
+    ]);
+    expect(uuidCode).toBe(EXIT_CODES.USAGE_ERROR);
+    expect((readJsonStdout().error as any).code).toBe("INVALID_RECORD_ID");
+
+    // 3) `rewrite text` enforces 20-2000 word local preflight before login
+    stdoutChunks = [];
+    const shortCode = await runCli([
+      "rewrite",
+      "text",
+      "--text",
+      "太短了不够二十字",
+      "--json",
+    ]);
+    expect(shortCode).toBe(EXIT_CODES.USAGE_ERROR);
+    expect((readJsonStdout().error as any).code).toBe("TEXT_TOO_SHORT");
+
+    stdoutChunks = [];
+    const longCode = await runCli([
+      "rewrite",
+      "text",
+      "--text",
+      "测".repeat(2005),
+      "--json",
+    ]);
+    expect(longCode).toBe(EXIT_CODES.USAGE_ERROR);
+    expect((readJsonStdout().error as any).code).toBe("TEXT_TOO_LONG");
+
+    // 4) Unauthenticated error message recommends `csh auth qr-login`
+    stdoutChunks = [];
+    const unauthCode = await runCli(["account", "me", "--json"]);
+    expect(unauthCode).toBe(EXIT_CODES.AUTH_ERROR);
+    expect((readJsonStdout().error as any).message).toContain("csh auth qr-login");
+
+    // 5) Express sendJsonError `{ error: "<string>", code: "<CODE>" }` preserves real message & code
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ baseUrl: "https://c.cpaper.top", token: "tok-err" }),
+      "utf8",
+    );
+    const txtPath = path.join(tempDir, "active.txt");
+    fs.writeFileSync(txtPath, "这是一篇测试文档正文内容。".repeat(10), "utf8");
+    stdoutChunks = [];
+    const conflictMock = createMockFetch(() =>
+      makeJsonResponse(
+        {
+          error: "当前已有待完成的文件改写任务，请等待完成后再上传下一个文件",
+          code: "ACTIVE_TASK_EXISTS",
+        },
+        { status: 409 },
+      ),
+    );
+    const conflictCode = await runCli(
+      ["rewrite", "file", "--file", txtPath, "--json"],
+      { fetchImpl: conflictMock.fetchImpl },
+    );
+    expect(conflictCode).toBe(EXIT_CODES.CONFLICT_OR_PENDING);
+    const conflictOut = readJsonStdout();
+    expect((conflictOut.error as any).code).toBe("ACTIVE_TASK_EXISTS");
+    expect((conflictOut.error as any).message).toContain("当前已有待完成的文件改写任务");
+
+    // 6) `rewrite file --wait` keeps jobInfo.rewriteRecordId even when latest.rewriteRecordId is null
+    stdoutChunks = [];
+    const spreadMock = createMockFetch((req) => {
+      if (req.url === "https://c.cpaper.top/api/rewrite/file/jobs") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            jobId: "job-spread",
+            rewriteRecordId: 5566,
+            status: "queued",
+            statusUrl: "/api/rewrite/jobs/job-spread?accessToken=t2",
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/rewrite/jobs/job-spread?accessToken=t2") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            jobId: "job-spread",
+            rewriteRecordId: null,
+            status: "done",
+            result: {
+              filename: "done.docx",
+              downloadUrl: "/api/private-files/rewrite-results/1/done.docx",
+            },
+          },
+        });
+      }
+      return makeJsonResponse({ error: "unexpected" }, { status: 404 });
+    });
+    const spreadCode = await runCli(
+      [
+        "rewrite",
+        "file",
+        "--file",
+        txtPath,
+        "--request-id",
+        "req-spread",
+        "--wait",
+        "--json",
+      ],
+      { fetchImpl: spreadMock.fetchImpl },
+    );
+    expect(spreadCode).toBe(EXIT_CODES.OK);
+    const spreadOut = readJsonStdout();
+    expect((spreadOut.data as any).rewriteRecordId).toBe(5566);
+    expect((spreadOut.data as any).requestId).toBe("req-spread");
   });
 });

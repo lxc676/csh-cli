@@ -22,10 +22,13 @@ function createAuthedClient(ctx: CommandContext): CshClient {
     token: ctx.tokenOverride,
   });
   if (!conn.token) {
-    throw new CliError("当前未登录，请先运行 `csh auth login` 或 `csh auth set-token`", {
-      code: "UNAUTHORIZED",
-      exitCode: EXIT_CODES.AUTH_ERROR,
-    });
+    throw new CliError(
+      "当前未登录，请先运行 `csh auth qr-login`（微信扫码）、`csh auth login` 或 `csh auth set-token`",
+      {
+        code: "UNAUTHORIZED",
+        exitCode: EXIT_CODES.AUTH_ERROR,
+      },
+    );
   }
   return new CshClient({
     baseUrl: conn.baseUrl,

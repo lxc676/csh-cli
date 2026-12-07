@@ -115,7 +115,7 @@ npm i -g github:lxc676/csh-cli
 npx -y chuangsanhao-cli --help
 ```
 
-> 安装完成后会自动将内置 Skill（`csh-assistant`）注册到本机已检测到的 AI Agent 技能目录（`~/.agents/skills` 以及已安装的 `~/.claude/skills`、`~/.cursor/skills`、`~/.codex/skills`），**无需单独下载第二个包**。若你后续新安装了其他 Agent 或使用 `npx` 免安装模式，可随时运行 `csh skill init --target all` 手动补同步。
+> 安装完成后同时注册 `csh`（简写）与 `chuangsanhao-cli`（全称）两个等价命令，并自动将内置 Skill（`csh-assistant`）注册到本机已检测到的 AI Agent 技能目录（`~/.agents/skills` 以及已安装的 `~/.claude/skills`、`~/.cursor/skills`、`~/.codex/skills`），**无需单独下载第二个包**。若你后续新安装了其他 Agent 或使用 `npx` 免安装模式，可随时运行 `csh skill init --target all` 手动补同步。
 
 ### 第 2 步：微信扫码登录
 
@@ -152,12 +152,14 @@ csh doctor
 所有命令均支持 `--json`（纯 JSON 输出到 `stdout`，进度日志输出到 `stderr`），方便 Agent 或 CI/脚本集成。
 
 ```bash
-# 1. 认证与自检
+# 1. 认证、会员、钱包与自检
 csh auth qr-login --open                   # 微信扫码登录
 csh auth qr-create --json                  # 仅获取二维码链接与 loginToken（供 Agent 展示）
 csh auth qr-wait --token <loginToken>      # 等待扫码确认
 csh auth status --json                     # 查看当前登录态
-csh doctor --json                          # 一键诊断环境、连通性、版本与 Skill 状态
+csh account membership --json              # 查看会员时长有效期与免费权益（别名: account sub）
+csh account wallet --json                  # 一次查看钱包可用余额、冻结金额与会员状态
+csh doctor --json                          # 一键诊断环境、连通性、会员、余额与 Skill 状态
 csh upgrade --check --json                 # 检查是否有新版本 CLI 与 Skill
 csh upgrade                                # 一键升级 CLI 到最新版并同步 Skill
 

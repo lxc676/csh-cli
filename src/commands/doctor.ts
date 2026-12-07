@@ -10,6 +10,11 @@ import {
 import { buildRechargeLinks } from "../errors";
 import { emitResult, formatFenToYuan } from "../format";
 import { checkCliUpdate } from "../updateCheck";
+import {
+  buildMembershipSummary,
+  extractWalletOverviewSummary,
+  type MembershipSummary,
+} from "./account";
 import type { CommandContext } from "./auth";
 import { BUNDLED_SKILL_NAME, resolveBundledSkillDir } from "./skill";
 
@@ -17,7 +22,7 @@ export function doctorHelpText(): string {
   return [
     "用法: csh doctor [options]",
     "",
-    "一键诊断 CLI 版本、官网连通性、登录态、钱包余额与本机 Skill 安装状态。",
+    "一键诊断 CLI 版本、官网连通性、登录态、会员时长、钱包余额与本机 Skill 安装状态。",
   ].join("\n");
 }
 
@@ -42,7 +47,12 @@ export async function runDoctorCommand(
   let reachable = false;
   let authenticated = false;
   let user: Record<string, unknown> | null = null;
-  let walletSummary: { availableFen?: unknown; status?: unknown } | null = null;
+  let membership: MembershipSummary | null = null;
+  let walletSummary: {
+    availableFen: number;
+    frozenFen: number;
+    status: string;
+  } | null = null;
   let connectivityError: string | null = null;
 
   try {
@@ -55,20 +65,12 @@ export async function runDoctorCommand(
     if (me) {
       authenticated = true;
       user = me;
+      membership = buildMembershipSummary(me, conn.baseUrl);
       const walletRes = await client
         .trpcQuery<Record<string, unknown>>("wallet.overview", undefined, 10_000)
         .catch(() => null);
       if (walletRes?.data) {
-        const wallet =
-          "wallet" in walletRes.data &&
-          walletRes.data.wallet &&
-          typeof walletRes.data.wallet === "object"
-            ? (walletRes.data.wallet as Record<string, unknown>)
-            : walletRes.data;
-        walletSummary = {
-          availableFen: wallet.availableFen,
-          status: wallet.status,
-        };
+        walletSummary = extractWalletOverviewSummary(walletRes.data);
       }
     }
   } catch (error) {
@@ -115,6 +117,8 @@ export async function runDoctorCommand(
     connectivityError,
     authenticated,
     user,
+    hasActiveSubscription: membership?.active ?? false,
+    membership,
     wallet: walletSummary,
     ...links,
     bundledSkillDir,
@@ -133,6 +137,7 @@ export async function runDoctorCommand(
     `配置文件: ${configPath}（${configExists ? "已存在" : "未创建"}）`,
     `官网连通性: ${reachable ? "正常" : `失败（${connectivityError ?? "不可达"}）`}`,
     `登录状态: ${authenticated ? `已登录（${String(user?.name || user?.username || user?.id || "")}）` : "未登录 → 请运行 csh auth qr-login"}`,
+    ...(membership ? [`会员状态: ${membership.label}`] : []),
     ...(walletSummary
       ? [
           `钱包余额: ${formatFenToYuan(walletSummary.availableFen)}（充值：${links.rechargeUrl}）`,

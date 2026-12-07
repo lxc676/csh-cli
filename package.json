@@ -1,6 +1,6 @@
 {
   "name": "chuangsanhao-cli",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "创三好官方 CLI 与 AI Agent Skill：降AI、降重、查AI（AIGC检测）与问卷工具",
   "type": "module",
   "license": "MIT",
@@ -26,7 +26,8 @@
     "cursor"
   ],
   "bin": {
-    "csh": "dist/cli.mjs"
+    "csh": "dist/cli.mjs",
+    "chuangsanhao-cli": "dist/cli.mjs"
   },
   "files": [
     "dist/cli.mjs",
