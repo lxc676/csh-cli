@@ -141,7 +141,7 @@ export class CshClient {
     const includeAuth = options.includeAuth ?? true;
     const headers: Record<string, string> = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.4",
+      "User-Agent": "chuangsanhao-cli/0.1.5",
       ...extra,
     };
     if (includeAuth && this.token) {
@@ -373,25 +373,19 @@ export class CshClient {
     };
   }
 
-  async uploadFileJson<T = unknown>(
+  async uploadBlobJson<T = unknown>(
     urlOrPath: string,
-    filePath: string,
+    bytes: Uint8Array | Buffer,
+    filename: string,
     fields: Record<string, string | undefined> = {},
-    options: { fieldName?: string; timeoutMs?: number } = {},
+    options: { fieldName?: string; mimeType?: string; timeoutMs?: number } = {},
   ): Promise<{ data: T; response: Response }> {
-    const resolved = path.resolve(filePath);
-    if (!fs.existsSync(resolved)) {
-      throw new CliError(`上传文件不存在：${resolved}`, {
-        code: "FILE_NOT_FOUND",
-        exitCode: EXIT_CODES.USAGE_ERROR,
-      });
-    }
-    const bytes = fs.readFileSync(resolved);
-    const filename = path.basename(resolved);
     const form = new FormData();
     form.append(
       options.fieldName ?? "file",
-      new Blob([bytes], { type: guessMimeType(filename) }),
+      new Blob([new Uint8Array(bytes)], {
+        type: options.mimeType ?? guessMimeType(filename),
+      }),
       filename,
     );
     for (const [key, value] of Object.entries(fields)) {
@@ -415,6 +409,24 @@ export class CshClient {
 
     const data = (await response.json()) as T;
     return { data, response };
+  }
+
+  async uploadFileJson<T = unknown>(
+    urlOrPath: string,
+    filePath: string,
+    fields: Record<string, string | undefined> = {},
+    options: { fieldName?: string; timeoutMs?: number } = {},
+  ): Promise<{ data: T; response: Response }> {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) {
+      throw new CliError(`上传文件不存在：${resolved}`, {
+        code: "FILE_NOT_FOUND",
+        exitCode: EXIT_CODES.USAGE_ERROR,
+      });
+    }
+    const bytes = fs.readFileSync(resolved);
+    const filename = path.basename(resolved);
+    return this.uploadBlobJson<T>(urlOrPath, bytes, filename, fields, options);
   }
 
   async postSse(

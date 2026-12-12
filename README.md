@@ -168,11 +168,13 @@ csh detect text --platform cnki --lang zh --text "待检测学术段落..." --js
 csh detect file --file ./paper.docx --platform cnki --lang zh --wait --out ./aigc_report.zip --json
 csh detect history --mode file --limit 10 --json
 
-# 3. 降AI / 降重 / 双降
+# 3. 降AI / 降重 / 双降 / 增加重复率
 csh rewrite platforms                      # 查看全部 14 个支持平台
 csh rewrite text --type aigc --platform cnki --lang zh --strength standard --file ./part.txt --out ./part_new.txt
 csh rewrite text --type both --platform turnitin --lang en --strength professional --file ./en.txt --out ./en_new.txt
 csh rewrite file --file ./paper.docx --type aigc --platform cnki --strength standard --wait --out ./paper_done.docx
+csh rewrite boost-quote --file ./paper.docx --json
+csh rewrite boost --file ./paper.docx --target 8 --mode blend --out ./paper_boost.docx --json
 csh rewrite history --type file --page 1 --page-size 10 --json
 
 # 4. 问卷工具

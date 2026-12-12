@@ -1,7 +1,7 @@
 {
   "name": "chuangsanhao-cli",
-  "version": "0.1.4",
-  "description": "创三好官方 CLI 与 AI Agent Skill：降AI、降重、查AI（AIGC检测）与问卷工具",
+  "version": "0.1.5",
+  "description": "创三好官方 CLI 与 AI Agent Skill：降AI、降重、增加重复率、查AI（AIGC检测）与问卷工具",
   "type": "module",
   "license": "MIT",
   "homepage": "https://c.cpaper.top/cli",

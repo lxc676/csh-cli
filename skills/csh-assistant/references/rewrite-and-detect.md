@@ -61,6 +61,12 @@ csh rewrite active --json
 csh rewrite file-quote --file ./paper.docx --json
 csh rewrite file --file ./paper.docx --type both --platform cnki --lang zh --strength standard --wait --out ./paper_done.docx --json
 
+# 增加重复率（参考文献增重：先询价，确认后一键执行并直接输出最终文档/正文）
+csh rewrite boost-quote --file ./paper.docx --json
+csh rewrite boost --file ./paper.docx --target 8 --mode blend --platform cnki --lang zh --out ./paper_boost.docx --json
+csh rewrite boost --file ./paper.txt --target 8 --json
+csh rewrite boost-status --session-id <sessionId> --out ./paper_boost.docx --json
+
 # 断点恢复与历史下载（切勿重复提交）
 csh rewrite request <requestId> --json
 csh rewrite file-request <requestId> --json

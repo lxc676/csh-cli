@@ -109,6 +109,96 @@ export function detectHelpText(sub?: string): string {
   }
 }
 
+function formatDetectRiskLevel(raw: unknown): string {
+  const value = String(raw ?? "").trim().toLowerCase();
+  switch (value) {
+    case "high":
+      return "高风险 (high)";
+    case "medium":
+      return "中风险 (medium)";
+    case "low":
+      return "低风险 (low)";
+    case "none":
+      return "无风险 (none)";
+    default:
+      return value || "-";
+  }
+}
+
+function formatRatioPercent(raw: unknown): string {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return String(raw ?? "-");
+  return `${num}%`;
+}
+
+function formatDetectFileStatusLabel(
+  status: string,
+  progress?: { current?: number; total?: number },
+): string {
+  if (status === "done" || status === "completed") return "检测完成 (100%)";
+  const curr = Number(progress?.current);
+  const total = Number(progress?.total);
+  const pct =
+    Number.isFinite(curr) && Number.isFinite(total) && total > 0
+      ? Math.min(100, Math.round((curr / total) * 100))
+      : null;
+  if (status === "processing" || status === "pending") {
+    if (pct !== null && total >= 4 && curr >= 3) {
+      return `打包保存报告中 (${pct}%)`;
+    }
+    return pct !== null ? `云端检测分析中 (${pct}%)` : "云端检测分析中";
+  }
+  return pct !== null ? `${status} (${pct}%)` : status;
+}
+
+function buildDetectBillingSummary(
+  rawQuote: Record<string, unknown>,
+  baseUrl: string,
+) {
+  const isMemberFree =
+    rawQuote.hasActiveSubscription === true ||
+    rawQuote.walletAccess === "member" ||
+    rawQuote.chargeKind === "membership";
+  const servicePriceFen = Number(rawQuote.servicePriceFen ?? 0);
+  const payableFen = isMemberFree ? 0 : Math.max(0, servicePriceFen);
+  const walletAvailableFen =
+    typeof rawQuote.walletAvailableFen === "number"
+      ? rawQuote.walletAvailableFen
+      : null;
+  const shortfallFen =
+    !isMemberFree && walletAvailableFen !== null && payableFen > walletAvailableFen
+      ? payableFen - walletAvailableFen
+      : 0;
+  const rechargeUrl = `${baseUrl}/payment/wallet`;
+  const packagesUrl = `${baseUrl}/payment/packages`;
+  const billingGuidance = isMemberFree
+    ? "当前账号在会员时长有效期内，AIGC 检测免费（不扣钱包余额）。"
+    : payableFen > 0
+      ? "当前账号不在会员有效期内，本次按后台价格从钱包扣费；开通会员时长套餐后有效期内检测免费不扣钱包。"
+      : "当前检测免费，无需扣费。";
+  return {
+    isMemberFree,
+    billingGuidance,
+    rechargeUrl,
+    packagesUrl,
+    billingSummary: {
+      mode: isMemberFree
+        ? ("member_free" as const)
+        : payableFen > 0
+          ? ("wallet" as const)
+          : ("free" as const),
+      isMemberFree,
+      payableFen,
+      payableYuan: (payableFen / 100).toFixed(2),
+      walletAvailableFen,
+      shortfallFen,
+      shortfallYuan: (shortfallFen / 100).toFixed(2),
+      sufficient: rawQuote.sufficient !== false,
+      advice: billingGuidance,
+    },
+  };
+}
+
 export async function runDetectCommand(ctx: CommandContext): Promise<void> {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
@@ -126,17 +216,23 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       method: "POST",
       body: { text },
     });
+    const rawQuote = (data.data ?? data) as Record<string, unknown>;
+    const summary = buildDetectBillingSummary(rawQuote, client.baseUrl);
     const quote: Record<string, unknown> = {
-      ...((data.data ?? data) as Record<string, unknown>),
-      rechargeUrl: `${client.baseUrl}/payment/wallet`,
-      packagesUrl: `${client.baseUrl}/payment/packages`,
+      ...rawQuote,
+      ...summary,
     };
     emitResult(ctx.output, quote, [
       `检测字数: ${String(quote.charCount ?? "-")}`,
       `计费方式: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
-      `预估费用: ${formatFenToYuan(quote.servicePriceFen)}`,
+      `预估费用: ${summary.isMemberFree ? "¥0.00（会员时长内免费）" : formatFenToYuan(quote.servicePriceFen)}`,
+      `计费说明: ${summary.billingGuidance}`,
       ...(quote.sufficient === false
-        ? [`余额或额度不足，请前往官网充值：${String(quote.rechargeUrl)}`]
+        ? [
+            `余额或额度不足，可任选其一：`,
+            `  方案 A（按次充钱包）：${summary.rechargeUrl}`,
+            `  方案 B（开会员时长免费用）：${summary.packagesUrl}`,
+          ]
         : []),
     ]);
     return;
@@ -170,12 +266,34 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       requestId,
       ...((data.data ?? data) as Record<string, unknown>),
     };
+    const confidenceNum = Number(payload.confidence);
+    const hasConfidence = Number.isFinite(confidenceNum);
+    const descriptions = Array.isArray(payload.descriptions)
+      ? payload.descriptions.filter(
+          (item): item is string => typeof item === "string" && Boolean(item.trim()),
+        )
+      : [];
     emitResult(ctx.output, payload, [
       `检测完成（requestId: ${requestId}）`,
-      `AI 特征占比: ${String(payload.aiFeatureRatio ?? "-")}`,
-      `疑似 AI 占比: ${String(payload.suspectRatio ?? "-")}`,
-      `人工占比: ${String(payload.humanRatio ?? "-")}`,
-      `风险等级: ${String(payload.riskLevel ?? payload.label ?? "-")}`,
+      ...(hasConfidence
+        ? [`综合 AIGC 参考率: ${confidenceNum.toFixed(2)}%`]
+        : []),
+      ...(payload.charCount !== undefined
+        ? [`检测字数: ${String(payload.charCount)}`]
+        : []),
+      ...(payload.aiFeatureRatio !== undefined
+        ? [`AI 特征占比: ${formatRatioPercent(payload.aiFeatureRatio)}`]
+        : []),
+      ...(payload.suspectRatio !== undefined
+        ? [`疑似 AI 占比: ${formatRatioPercent(payload.suspectRatio)}`]
+        : []),
+      ...(payload.humanRatio !== undefined
+        ? [`人工占比: ${formatRatioPercent(payload.humanRatio)}`]
+        : []),
+      `风险等级: ${formatDetectRiskLevel(payload.riskLevel ?? payload.label)}`,
+      ...(descriptions.length > 0
+        ? [`检测摘要: ${descriptions.join("；")}`]
+        : []),
     ]);
     return;
   }
@@ -206,18 +324,24 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       success?: boolean;
       data?: Record<string, unknown>;
     }>("/api/rewrite/detect/aigc/file/quote", filePath);
+    const rawQuote = (data.data ?? data) as Record<string, unknown>;
+    const summary = buildDetectBillingSummary(rawQuote, client.baseUrl);
     const quote: Record<string, unknown> = {
-      ...((data.data ?? data) as Record<string, unknown>),
-      rechargeUrl: `${client.baseUrl}/payment/wallet`,
-      packagesUrl: `${client.baseUrl}/payment/packages`,
+      ...rawQuote,
+      ...summary,
     };
     emitResult(ctx.output, quote, [
       `文件: ${String(quote.sourceName ?? path.basename(filePath))}`,
       `提取字数: ${String(quote.extractedChars ?? "-")}`,
       `计费方式: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
-      `预估费用: ${formatFenToYuan(quote.servicePriceFen)}`,
+      `预估费用: ${summary.isMemberFree ? "¥0.00（会员时长内免费）" : formatFenToYuan(quote.servicePriceFen)}`,
+      `计费说明: ${summary.billingGuidance}`,
       ...(quote.sufficient === false
-        ? [`余额或额度不足，请前往官网充值：${String(quote.rechargeUrl)}`]
+        ? [
+            `余额或额度不足，可任选其一：`,
+            `  方案 A（按次充钱包）：${summary.rechargeUrl}`,
+            `  方案 B（开会员时长免费用）：${summary.packagesUrl}`,
+          ]
         : []),
     ]);
     return;
@@ -285,7 +409,13 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       }>(`/api/rewrite/detect/aigc/file/jobs/${encodeURIComponent(String(taskId))}`);
       latest = (pollRes.data ?? pollRes) as Record<string, unknown>;
       const status = String(latest.status ?? "");
-      logProgress(ctx.output, `文档检测状态：${status}`);
+      const progress = latest.progress as
+        | { current?: number; total?: number }
+        | undefined;
+      logProgress(
+        ctx.output,
+        `文档检测进度：${formatDetectFileStatusLabel(status, progress)}`,
+      );
       if (TERMINAL_DETECT_STATUSES.has(status)) {
         break;
       }
@@ -335,15 +465,23 @@ export async function runDetectCommand(ctx: CommandContext): Promise<void> {
       savedPath = writeOutputFile(dest, downloaded.buffer);
     }
 
+    const reportPageUrl = latest.workspaceId
+      ? `${client.baseUrl}/reports/view?reportId=${encodeURIComponent(String(latest.workspaceId))}`
+      : undefined;
+    const absoluteDownloadUrl = reportObj?.url
+      ? client.resolveUrl(reportObj.url)
+      : undefined;
     const payload = {
       requestId,
       ...latest,
+      ...(reportPageUrl ? { reportPageUrl } : {}),
+      ...(absoluteDownloadUrl ? { downloadUrl: absoluteDownloadUrl } : {}),
       ...(savedPath ? { savedPath } : {}),
     };
     emitResult(ctx.output, payload, [
       `文档 AIGC 检测完成：taskId=${String(taskId)}`,
-      ...(latest.workspaceId ? [`在线报告 ID：${String(latest.workspaceId)}`] : []),
-      ...(reportObj?.url ? [`报告下载地址：${reportObj.url}`] : []),
+      ...(reportPageUrl ? [`在线交互报告与降AI：${reportPageUrl}`] : []),
+      ...(absoluteDownloadUrl ? [`ZIP 报告下载地址：${absoluteDownloadUrl}`] : []),
       ...(savedPath ? [`报告已保存到：${savedPath}`] : []),
     ]);
     return;

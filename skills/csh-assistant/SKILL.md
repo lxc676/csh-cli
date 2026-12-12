@@ -2,18 +2,19 @@
 name: csh-assistant
 description: >
   创三好（CSH）CLI 业务助手，通过 `csh` 命令调用降AI（降AIGC率）、降重（降重复率）、双降、
+  增加重复率（参考文献增重，联网检索知网期刊原文精准融入并直接输出终稿）、
   查AI（AIGC 文本与 .docx/.txt 文档检测及报告下载）以及问卷工具（链接/HTML/JSON 导入解析、
   统计分析诊断、AI 问卷生成与定制对话、投放报价、订单支付查询与答卷 CSV/JSON 导出）。
-  当用户要求降AI、降重、去AI味、查AI率、AIGC检测、检测论文AI占比、做问卷/解析问卷链接/
+  当用户要求降AI、降重、增加重复率、论文增重、去AI味、查AI率、AIGC检测、检测论文AI占比、做问卷/解析问卷链接/
   问卷投放/导出问卷答卷，或提到 `csh` 命令时激活。
-  不用于纯通用编程、日常问答、无检测/降重需求的普通写作，也不处理论文全文生成与写作工作台模块。
+  不用于纯通用编程、日常问答、无检测/降重/增重需求的普通写作，也不处理论文全文生成与写作工作台模块。
 ---
 
 # 创三好（`csh`）AI Agent 执行规范
 
 本 Skill 通过 `csh` CLI 调用创三好后端服务。**所有命令默认加 `--json`**，以便获得稳定的结构化返回（进度日志与版本提醒输出到 `stderr`，JSON 结果输出到 `stdout`）。
 
-> 本版本仅覆盖：**降AI / 降重（`rewrite`）**、**查AI / AIGC 检测（`detect`）**、**问卷工具（`survey`）**、**账号余额/额度（`auth` / `account`）** 与 **一键升级（`upgrade`）**；不包含论文全文生成与其他论文工具。
+> 本版本覆盖：**降AI / 降重 / 增加重复率（`rewrite`）**、**查AI / AIGC 检测（`detect`）**、**问卷工具（`survey`）**、**账号余额/额度（`auth` / `account`）** 与 **一键升级（`upgrade`）**；不包含论文全文生成与其他论文工具。
 
 ---
 
@@ -51,7 +52,7 @@ description: >
 涉及真金白银和账号额度，必须严格遵守以下 5 条规则：
 
 1. **付费/扣额度前必须先询价并说明「会员时长内免费」规则**
-   - **文档降AI / 降重**：提交前必须先执行 `csh rewrite file-quote --file <路径> --json`，向用户明确汇报提取字数、计费方式、预估费用及余额是否充足，经用户确认后再执行 `csh rewrite file`。
+   - **文档降AI / 降重 / 增加重复率**：提交前必须先执行 `csh rewrite file-quote --file <路径> --json`（或增重使用 `csh rewrite boost-quote --file <路径> --json`），向用户明确汇报全文字数、计费方式、预估费用及余额是否充足，经用户确认后再执行 `csh rewrite file` 或 `csh rewrite boost`。
      - **务必区分并说明会员状态（极其重要）**：
      - 核查会员时长是否生效请使用 `csh account membership --json`（或 `csh account wallet --json`，均包含 `membership` 会员到期状态）；注意**购买会员时长卡不会改变钱包现金余额**。
      - `csh rewrite file-quote --json` 顶层已直接提供扁平字段 `billingSummary`（`mode` / `isMemberFree` / `payableYuan` / `shortfallYuan` / `sufficient`）。
@@ -75,6 +76,7 @@ description: >
    - 遇到超时（退出码 `6`）或任务冲突（退出码 `5` / `REQUEST_IN_PROGRESS` / `ORIGINAL_REQUEST_UNKNOWN`），**禁止换新 `requestId` 重试**，必须用原 `requestId` 查询恢复：
      - 文本改写：`csh rewrite request <requestId> --json`
      - 文档改写：`csh rewrite file-request <requestId> --json`
+     - 增加重复率：`csh rewrite boost-status --session-id <sessionId> --json`（或复用原 `--request-id`）
      - 文本查AI：`csh detect request <requestId> --json`
    - 问卷 AI 对话 `csh survey ai-session-message` 超时后，**严禁自动重复 POST**，必须先运行 `csh survey ai-session-get --session-id <id> --json` 检查最新会话状态。
 4. **文件任务互斥检查**
@@ -120,6 +122,17 @@ description: >
   3. 确认后提交、轮询并下载（返回的数字型 `rewriteRecordId` 可用于 `csh rewrite download --record-id <id>`，请勿误传上游 UUID `fileId`）：
      ```bash
      csh rewrite file --file ./paper.docx --type aigc --platform cnki --lang zh --strength standard --wait --out ./paper_rewritten.docx --json
+     ```
+- **增加重复率（参考文献增重，一键直出最终结果）**：
+  - 适用场景：用户论文查重率过低，需要根据文末参考文献自动联网抓取知网可查期刊/硕博原文并精准融入正文以稳步提高重复率。
+  - 支持 `.docx` / `.txt`（`--file`）及直接传文本（`--text` / `--stdin`），**默认阻塞等待执行完毕并直接导出/输出最终结果**（`.docx` 自动保存终稿到 `--out` 或同目录 `<原名>_增重版.docx`；`.txt`/`--text` 直接返回最终正文 `text`）。
+  1. 询价并向用户确认（严格汇报 `billingSummary` 是否会员免费 / 双充值方案）：
+     ```bash
+     csh rewrite boost-quote --file ./paper.docx --json
+     ```
+  2. 确认目标增幅（`--target 2~25`，默认 `8`）与融入风格（`--mode blend` 自然融合 / `quote` 规范引述）后一键执行并直出终稿：
+     ```bash
+     csh rewrite boost --file ./paper.docx --target 8 --mode blend --platform cnki --out ./paper_boost.docx --json
      ```
 - **组合建议**：若用户说“帮我看看 AI 率高不高，高的话帮我降一下”，先走 **场景 1 查AI** → 汇报 AI 占比 → 列出完整平台与模式/强度并经确认后再走 **场景 2 降AI**。
 

@@ -361,7 +361,7 @@ var CshClient = class {
     const includeAuth = options.includeAuth ?? true;
     const headers = {
       Accept: "application/json",
-      "User-Agent": "chuangsanhao-cli/0.1.4",
+      "User-Agent": "chuangsanhao-cli/0.1.5",
       ...extra
     };
     if (includeAuth && this.token) {
@@ -532,20 +532,13 @@ var CshClient = class {
       response
     };
   }
-  async uploadFileJson(urlOrPath, filePath, fields = {}, options = {}) {
-    const resolved = path2.resolve(filePath);
-    if (!fs2.existsSync(resolved)) {
-      throw new CliError(`\u4E0A\u4F20\u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A${resolved}`, {
-        code: "FILE_NOT_FOUND",
-        exitCode: EXIT_CODES.USAGE_ERROR
-      });
-    }
-    const bytes = fs2.readFileSync(resolved);
-    const filename = path2.basename(resolved);
+  async uploadBlobJson(urlOrPath, bytes, filename, fields = {}, options = {}) {
     const form = new FormData();
     form.append(
       options.fieldName ?? "file",
-      new Blob([bytes], { type: guessMimeType(filename) }),
+      new Blob([new Uint8Array(bytes)], {
+        type: options.mimeType ?? guessMimeType(filename)
+      }),
       filename
     );
     for (const [key, value] of Object.entries(fields)) {
@@ -566,6 +559,18 @@ var CshClient = class {
     }
     const data = await response.json();
     return { data, response };
+  }
+  async uploadFileJson(urlOrPath, filePath, fields = {}, options = {}) {
+    const resolved = path2.resolve(filePath);
+    if (!fs2.existsSync(resolved)) {
+      throw new CliError(`\u4E0A\u4F20\u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A${resolved}`, {
+        code: "FILE_NOT_FOUND",
+        exitCode: EXIT_CODES.USAGE_ERROR
+      });
+    }
+    const bytes = fs2.readFileSync(resolved);
+    const filename = path2.basename(resolved);
+    return this.uploadBlobJson(urlOrPath, bytes, filename, fields, options);
   }
   async postSse(urlOrPath, body, onEvent, timeoutMs = 36e4) {
     const response = await this.doFetch(
@@ -890,7 +895,7 @@ function buildMembershipSummary(me, baseUrl) {
     remainingMinutes,
     remainingLabel,
     label: active ? `\u6709\u6548\uFF08\u5269\u4F59 ${remainingLabel}\uFF0C\u5230\u671F ${validExpiry.toLocaleString("zh-CN")}\uFF09` : "\u672A\u5F00\u901A\u6216\u5DF2\u8FC7\u671F\uFF08\u975E\u4F1A\u5458\u6309\u5343\u5B57\u6263\u94B1\u5305\uFF09",
-    benefits: active ? "\u6709\u6548\u671F\u5185\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\u4F59\u989D\uFF09" : "\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\u540E\uFF0C\u6709\u6548\u671F\u5185\u6587\u672C\u4E0E\u6587\u6863\u964DAI/\u964D\u91CD\u5747\u514D\u8D39\u4E0D\u6263\u94B1\u5305",
+    benefits: active ? "\u6709\u6548\u671F\u5185\u964DAI\u3001\u964D\u91CD\u3001\u589E\u52A0\u91CD\u590D\u7387\u4E0E AIGC \u68C0\u6D4B\u5747\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\u4F59\u989D\uFF09" : "\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\u540E\uFF0C\u6709\u6548\u671F\u5185\u964DAI\u3001\u964D\u91CD\u3001\u589E\u52A0\u91CD\u590D\u7387\u4E0E AIGC \u68C0\u6D4B\u5747\u514D\u8D39\u4E0D\u6263\u94B1\u5305",
     packagesUrl
   };
 }
@@ -1069,9 +1074,43 @@ async function runAccountCommand(ctx) {
   if (sub === "quota") {
     const { data } = await client.requestJson("/api/rewrite/quota");
     const payload = data.data ?? data;
-    emitResult(ctx.output, payload, [
-      `\u6539\u5199/\u68C0\u6D4B\u989D\u5EA6\u5FEB\u7167: ${JSON.stringify(payload)}`
-    ]);
+    const enabled = Boolean(payload.enabled);
+    const overrideMode = String(payload.overrideMode ?? "normal");
+    const exemptReason = String(payload.exemptReason ?? "");
+    const exemptLabel = exemptReason === "admin" ? "\u7BA1\u7406\u5458\u514D\u9650" : exemptReason === "wallet" ? "\u94B1\u5305\u4ED8\u8D39\u514D\u9650" : "\u767D\u540D\u5355\u514D\u9650";
+    const windows = Array.isArray(payload.windows) ? payload.windows : [];
+    const recentRecords = Array.isArray(payload.recentRecords) ? payload.recentRecords : [];
+    const lines = [
+      `\u6EDA\u52A8\u5B57\u6570\u9650\u989D: ${overrideMode === "exempt" ? `\u5DF2\u8C41\u514D\uFF08${exemptLabel}\uFF09` : enabled ? "\u5DF2\u542F\u7528" : "\u672A\u542F\u7528\uFF08\u4E0D\u9650\uFF09"}`
+    ];
+    if (overrideMode !== "exempt" && windows.length > 0) {
+      for (const win of windows) {
+        const label = String(win.label ?? `${String(win.minutes ?? "?")}\u5206\u949F`);
+        const used = Number(win.usedChars ?? 0);
+        const limit = Number(win.limitChars ?? 0);
+        const rem = Number(win.remainingChars ?? Math.max(0, limit - used));
+        const pct = limit > 0 ? (used / limit * 100).toFixed(1) : "0.0";
+        lines.push(
+          `  - ${label}: \u5DF2\u7528 ${used.toLocaleString()} / ${limit.toLocaleString()} \u5B57 (${pct}%)\uFF0C\u5269\u4F59 ${rem.toLocaleString()} \u5B57`
+        );
+      }
+    }
+    if (recentRecords.length > 0) {
+      const preview = recentRecords.slice(0, 3);
+      lines.push(
+        `\u6700\u8FD1\u4F7F\u7528\u8BB0\u5F55\uFF08\u663E\u793A\u6700\u65B0 ${preview.length} / \u5171 ${recentRecords.length} \u6761\uFF09:`
+      );
+      for (const rec of preview) {
+        const label = String(rec.sourceLabel ?? rec.recordType ?? "\u5904\u7406");
+        const chars = Number(rec.billableChars ?? 0).toLocaleString();
+        const st = rec.status === "consumed" ? "\u5DF2\u8BA1\u5165" : rec.status === "reserved" ? "\u5904\u7406\u4E2D" : "\u5DF2\u9000\u56DE";
+        const ts = typeof rec.createdAt === "string" && !Number.isNaN(Date.parse(rec.createdAt)) ? new Date(rec.createdAt).toLocaleString("zh-CN") : String(rec.createdAt ?? "-");
+        lines.push(`  - ${ts} | ${label} | ${chars} \u5B57 | ${st}`);
+      }
+    } else {
+      lines.push("\u6700\u8FD1\u4F7F\u7528\u8BB0\u5F55: \u6682\u65E0");
+    }
+    emitResult(ctx.output, payload, lines);
     return;
   }
   throw new CliError(`\u672A\u77E5\u7684 account \u5B50\u547D\u4EE4\uFF1A${sub}
@@ -1617,6 +1656,8 @@ function countDocumentWords(value) {
 var REWRITE_TYPES = /* @__PURE__ */ new Set(["aigc", "dedup", "both"]);
 var REWRITE_STRENGTHS = /* @__PURE__ */ new Set(["default", "standard", "professional"]);
 var REWRITE_LANGUAGES = /* @__PURE__ */ new Set(["zh", "en"]);
+var BOOST_MODES = /* @__PURE__ */ new Set(["blend", "quote"]);
+var TERMINAL_BOOST_STATUSES = /* @__PURE__ */ new Set(["completed", "stopped", "error"]);
 var TERMINAL_JOB_STATUSES = /* @__PURE__ */ new Set([
   "done",
   "completed",
@@ -1627,6 +1668,202 @@ var TERMINAL_JOB_STATUSES = /* @__PURE__ */ new Set([
   "expired",
   "unknown"
 ]);
+async function resolveBoostInput(flags) {
+  const fileFlag = getStringFlag(flags, "file");
+  const textFlag = getStringFlag(flags, "text");
+  const useStdin = getBooleanFlag(flags, "stdin");
+  if (fileFlag) {
+    const resolved = validateUploadDocument(fileFlag);
+    const ext = path4.extname(resolved).toLowerCase() === ".docx" ? ".docx" : ".txt";
+    return {
+      kind: "file",
+      filePath: resolved,
+      bytes: fs4.readFileSync(resolved),
+      filename: path4.basename(resolved),
+      ext
+    };
+  }
+  if (textFlag !== void 0 || useStdin) {
+    const text = await readTextInput(flags);
+    if (!text.trim()) {
+      throw new CliError("\u5F85\u589E\u91CD\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A", {
+        code: "EMPTY_INPUT",
+        exitCode: EXIT_CODES.USAGE_ERROR
+      });
+    }
+    return {
+      kind: "text",
+      bytes: Buffer.from(text, "utf8"),
+      filename: "paper.txt",
+      ext: ".txt"
+    };
+  }
+  throw new CliError(
+    "\u8BF7\u901A\u8FC7 --file <path>\uFF08.docx/.txt\uFF09\u3001--text <\u6587\u672C> \u6216 --stdin \u63D0\u4F9B\u5F85\u589E\u91CD\u8BBA\u6587\u5185\u5BB9",
+    {
+      code: "MISSING_INPUT",
+      exitCode: EXIT_CODES.USAGE_ERROR
+    }
+  );
+}
+function buildDefaultBoostDocxOutPath(sourcePath) {
+  if (!sourcePath) {
+    return path4.resolve("paper_\u589E\u91CD\u7248.docx");
+  }
+  const dir = path4.dirname(sourcePath);
+  const ext = path4.extname(sourcePath) || ".docx";
+  const base = path4.basename(sourcePath, ext);
+  return path4.join(dir, `${base}_\u589E\u91CD\u7248${ext}`);
+}
+function extractBoostSummary(session) {
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const card = messages[i]?.card;
+    const cardData = card?.data;
+    if (card?.kind === "completion_summary" && cardData?.boostSummary && typeof cardData.boostSummary === "object") {
+      return cardData.boostSummary;
+    }
+  }
+  return null;
+}
+function formatBoostStatusLabel(status) {
+  switch (status) {
+    case "diagnosing":
+      return "\u89E3\u6790\u53C2\u8003\u6587\u732E\u4E0E\u68C0\u7D22\u77E5\u7F51\u539F\u6587\u4E2D";
+    case "ready":
+      return "\u6587\u732E\u51C6\u5907\u5C31\u7EEA\uFF0C\u5373\u5C06\u5F00\u59CB\u589E\u91CD";
+    case "running":
+      return "\u6B63\u5728\u5C06\u53C2\u8003\u6587\u732E\u539F\u6587\u878D\u5165\u6B63\u6587";
+    case "completed":
+      return "\u589E\u91CD\u5B8C\u6210";
+    case "stopped":
+      return "\u5DF2\u505C\u6B62";
+    case "error":
+      return "\u6267\u884C\u5931\u8D25";
+    default:
+      return status || "\u5904\u7406\u4E2D";
+  }
+}
+async function exportAndEmitBoostResult(params) {
+  const {
+    ctx,
+    client,
+    sessionId,
+    requestId,
+    session,
+    localBilling,
+    source,
+    outPath,
+    reportOutPath
+  } = params;
+  const overview = session.overview ?? {};
+  const revisedCount = Number(overview.revisedCount ?? 0);
+  const boostSummary = extractBoostSummary(session);
+  const status = String(session.status ?? "");
+  if (status === "error" && revisedCount <= 0) {
+    const errMsg = typeof session.lastError === "string" && session.lastError.trim() ? session.lastError.trim() : "\u589E\u52A0\u91CD\u590D\u7387\u4EFB\u52A1\u6267\u884C\u5931\u8D25\uFF08\u96F6\u4EA7\u51FA\uFF0C\u9884\u51BB\u7ED3\u91D1\u989D\u5DF2\u81EA\u52A8\u9000\u56DE\uFF09";
+    const isBilling = isBillingOrQuotaMessage("BOOST_FAILED", errMsg);
+    throw new CliError(errMsg, {
+      code: "BOOST_FAILED",
+      exitCode: isBilling ? EXIT_CODES.BILLING_OR_QUOTA_ERROR : EXIT_CODES.GENERAL_ERROR,
+      details: {
+        sessionId,
+        ...requestId ? { requestId } : {},
+        status,
+        localBilling,
+        ...isBilling ? buildRechargeLinks(client.baseUrl) : {}
+      }
+    });
+  }
+  const fileExt = session.fileExt === ".txt" || source?.ext === ".txt" ? ".txt" : ".docx";
+  const defaultFallbackName = fileExt === ".txt" ? "paper_\u589E\u91CD\u7248.txt" : "paper_\u589E\u91CD\u7248.docx";
+  const exported = await client.downloadFile(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/export`,
+    { fallbackFilename: defaultFallbackName, timeoutMs: 12e4 }
+  );
+  const isTextResult = fileExt === ".txt" || /\.txt$/i.test(exported.filename) || exported.contentType.includes("text/plain");
+  const finalText = isTextResult ? exported.buffer.toString("utf8") : void 0;
+  let savedPath;
+  const resolvedOutTarget = outPath || (!isTextResult ? buildDefaultBoostDocxOutPath(source?.filePath) : void 0);
+  if (resolvedOutTarget) {
+    const dest = resolveDownloadDestination(
+      resolvedOutTarget,
+      exported.filename || defaultFallbackName
+    );
+    savedPath = writeOutputFile(dest, exported.buffer);
+  }
+  let reportSavedPath;
+  if (reportOutPath) {
+    const reportExport = await client.downloadFile(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/export/report`,
+      { fallbackFilename: "\u589E\u91CD\u5BF9\u7167\u62A5\u544A.md", timeoutMs: 6e4 }
+    );
+    const reportDest = resolveDownloadDestination(
+      reportOutPath,
+      reportExport.filename || "\u589E\u91CD\u5BF9\u7167\u62A5\u544A.md"
+    );
+    reportSavedPath = writeOutputFile(reportDest, reportExport.buffer);
+  }
+  const payload = {
+    sessionId,
+    ...requestId ? { requestId } : {},
+    status,
+    fileName: session.fileName ?? source?.filename,
+    platform: session.platform,
+    language: session.language,
+    charCount: session.charCount,
+    revisedCount,
+    overview,
+    ...boostSummary ? { boostSummary } : {},
+    ...localBilling ? { localBilling } : {},
+    ...savedPath ? { savedPath } : {},
+    ...reportSavedPath ? { reportSavedPath } : {},
+    ...finalText !== void 0 ? { text: finalText } : {}
+  };
+  if (isTextResult && !savedPath && finalText !== void 0) {
+    emitResult(ctx.output, payload, [finalText]);
+    return;
+  }
+  const humanLines = [
+    `\u589E\u52A0\u91CD\u590D\u7387\u5B8C\u6210\uFF08sessionId: ${sessionId}${requestId ? `, requestId: ${requestId}` : ""}\uFF09`,
+    `\u589E\u91CD\u6BB5\u843D\u6570: ${String(boostSummary?.boostedParagraphCount ?? revisedCount)} \u6BB5`
+  ];
+  if (boostSummary) {
+    if (boostSummary.fetchedSourcesCount !== void 0) {
+      humanLines.push(
+        `\u6293\u53D6\u53C2\u8003\u6587\u732E\u6765\u6E90: ${String(boostSummary.fetchedSourcesCount)} \u7BC7`
+      );
+    }
+    if (boostSummary.estimatedCnkiIncreasePct !== void 0) {
+      humanLines.push(
+        `\u9884\u4F30\u77E5\u7F51\u589E\u5E45: +${String(boostSummary.estimatedCnkiIncreasePct)}%\uFF08\u5339\u914D\u7EA6 ${String(boostSummary.cnkiMatchedChars ?? 0)} \u5B57\uFF09`
+      );
+    }
+    if (boostSummary.estimatedGeneralIncreasePct !== void 0) {
+      humanLines.push(
+        `\u9884\u4F30\u7EFC\u5408\u589E\u5E45: +${String(boostSummary.estimatedGeneralIncreasePct)}%`
+      );
+    }
+    const sources = Array.isArray(boostSummary.sourceContributions) ? boostSummary.sourceContributions : [];
+    if (sources.length > 0) {
+      humanLines.push("\u4E3B\u8981\u5F15\u7528\u6587\u732E\u6765\u6E90:");
+      for (const src of sources.slice(0, 3)) {
+        const portal = String(src.portalName ?? "\u5B66\u672F\u5E93");
+        const rawTitle = String(src.title ?? "").trim();
+        const shortTitle = rawTitle.length > 48 ? `${rawTitle.slice(0, 48)}...` : rawTitle || "\u53C2\u8003\u6587\u732E\u539F\u6587";
+        const matched = Number(src.matchedChars ?? 0);
+        humanLines.push(`  - [${portal}] ${shortTitle}\uFF08\u547D\u4E2D\u7EA6 ${matched} \u5B57\uFF09`);
+      }
+    }
+  }
+  if (savedPath) {
+    humanLines.push(`\u6700\u7EC8\u589E\u91CD\u6587\u6863\u5DF2\u4FDD\u5B58\u81F3: ${savedPath}`);
+  }
+  if (reportSavedPath) {
+    humanLines.push(`\u9010\u6BB5\u5BF9\u7167\u62A5\u544A\u5DF2\u4FDD\u5B58\u81F3: ${reportSavedPath}`);
+  }
+  emitResult(ctx.output, payload, humanLines);
+}
 function sleep2(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1811,6 +2048,42 @@ function rewriteHelpText(sub) {
         "\u4E0B\u8F7D\u5DF2\u5B8C\u6210\u7684\u6587\u6863\u6539\u5199\u6210\u54C1\u3002",
         "\u6CE8\u610F\uFF1A--record-id \u5FC5\u987B\u662F\u6570\u5B57\u578B rewriteRecordId\uFF08\u6765\u81EA `rewrite file` \u8FD4\u56DE\u503C\u6216 `rewrite history`\uFF09\uFF0C\u4E0D\u662F\u4E0A\u6E38 UUID fileId\u3002"
       ].join("\n");
+    case "boost-quote":
+      return [
+        "\u7528\u6CD5: csh rewrite boost-quote (--file <path> | --text <\u6587\u672C> | --stdin) [--json]",
+        "",
+        "\u589E\u52A0\u91CD\u590D\u7387\uFF08\u53C2\u8003\u6587\u732E\u589E\u91CD\uFF09\u524D\u8BE2\u4EF7\uFF1A\u6309\u6587\u6863\u5168\u6587\u5B57\u6570\u9884\u4F30\u8D39\u7528\u4E0E\u4F1A\u5458\u514D\u8D39\u72B6\u6001\uFF08\u8FD4\u56DE\u6241\u5E73 billingSummary\uFF09\u3002"
+      ].join("\n");
+    case "boost":
+      return [
+        "\u7528\u6CD5: csh rewrite boost (--file <path> | --text <\u6587\u672C> | --stdin) [options]",
+        "",
+        "\u57FA\u4E8E\u8BBA\u6587\u53C2\u8003\u6587\u732E\u81EA\u52A8\u8054\u7F51\u6293\u53D6\u77E5\u7F51\u53EF\u67E5\u671F\u520A/\u7855\u535A\u8BBA\u6587\u539F\u6587\u5E76\u7CBE\u51C6\u878D\u5165\u6B63\u6587\uFF0C\u63D0\u5347\u67E5\u91CD\u7387\u3002",
+        "\u9ED8\u8BA4\u81EA\u52A8\u7B49\u5F85\u6267\u884C\u5B8C\u6BD5\u5E76\u76F4\u63A5\u5BFC\u51FA/\u8F93\u51FA\u6700\u7EC8\u7ED3\u679C\uFF08\u65E0\u9700\u989D\u5916\u624B\u52A8\u62C9\u53D6\uFF09\u3002",
+        "",
+        "\u9009\u9879:",
+        "  -f, --file <path>              \u5F85\u589E\u91CD\u6587\u6863\u8DEF\u5F84\uFF08.docx \u6216 .txt\uFF0C\u6700\u5927 30MB\uFF09",
+        "  --text <string>                \u76F4\u63A5\u4F20\u5165\u5F85\u589E\u91CD\u6587\u672C\uFF08\u542B\u53C2\u8003\u6587\u732E\u5217\u8868\u6548\u679C\u66F4\u4F73\uFF09",
+        "  --stdin                        \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\u5F85\u589E\u91CD\u6587\u672C",
+        "  --target <2-25>                \u76EE\u6807\u91CD\u590D\u7387\u589E\u5E45\u767E\u5206\u6BD4\uFF08\u9ED8\u8BA4 8\uFF0C\u522B\u540D --target-increase\uFF09",
+        "  --mode <blend|quote>           \u878D\u5165\u98CE\u683C\uFF1Ablend \u81EA\u7136\u878D\u5408\uFF08\u9ED8\u8BA4\uFF09\u3001quote \u89C4\u8303\u5F15\u8FF0",
+        "  --platform <key|\u4E2D\u6587\u540D>        \u76EE\u6807\u68C0\u6D4B\u5E73\u53F0\uFF08\u9ED8\u8BA4 cnki\uFF0C\u5171 14 \u4E2A\u5E73\u53F0\u53EF\u9009\uFF09",
+        "  --lang <zh|en>                 \u8BED\u8A00\uFF08\u9ED8\u8BA4 zh\uFF09",
+        "  --prompt <string>              \u53EF\u9009\u9644\u52A0\u5FAE\u8C03\u6307\u4EE4",
+        "  --request-id <id>              \u5E42\u7B49\u8BF7\u6C42\u7F16\u53F7\uFF08\u8D85\u65F6\u4E2D\u65AD\u65F6\u590D\u7528\u53EF\u6062\u590D\u540C\u4E00\u4EFB\u52A1\uFF0C\u4E0D\u91CD\u590D\u6263\u8D39\uFF09",
+        "  -o, --out <path>               \u6700\u7EC8\u6587\u6863\u4FDD\u5B58\u8DEF\u5F84\uFF08.docx \u9ED8\u8BA4\u4FDD\u5B58\u5230\u540C\u76EE\u5F55 <\u539F\u540D>_\u589E\u91CD\u7248.docx\uFF1B.txt \u672A\u4F20\u65F6\u76F4\u63A5\u8F93\u51FA\u6B63\u6587\uFF09",
+        "  --report-out <path>            \u53EF\u9009\uFF1A\u989D\u5916\u5BFC\u51FA\u9010\u6BB5\u5BF9\u7167 Markdown \u62A5\u544A\u8DEF\u5F84",
+        "  --no-wait                      \u4EC5\u63D0\u4EA4\u4EFB\u52A1\u5E76\u7ACB\u5373\u8FD4\u56DE sessionId\uFF08\u4E0D\u7B49\u5F85\u5B8C\u6210\uFF09",
+        "  --poll-interval <\u79D2>           \u8F6E\u8BE2\u95F4\u9694\uFF08\u9ED8\u8BA4 4\uFF0C\u6700\u5C0F 2\uFF09",
+        "  --timeout <\u79D2>                 \u6700\u5927\u7B49\u5F85\u8D85\u65F6\uFF08\u9ED8\u8BA4 900\uFF09",
+        "  --json                         \u8F93\u51FA\u7ED3\u6784\u5316 JSON\uFF08\u542B\u6700\u7EC8 savedPath / text / boostSummary\uFF09"
+      ].join("\n");
+    case "boost-status":
+      return [
+        "\u7528\u6CD5: csh rewrite boost-status (--session-id <id> | <sessionId>) [--out <path>] [--report-out <path>] [--json]",
+        "",
+        "\u67E5\u8BE2\u589E\u52A0\u91CD\u590D\u7387\u4EFB\u52A1\u6700\u65B0\u72B6\u6001\uFF1B\u5982\u4EFB\u52A1\u5DF2\u5B8C\u6210\uFF0C\u81EA\u52A8\u5BFC\u51FA\u5E76\u8F93\u51FA\u6700\u7EC8\u7ED3\u679C\u3002"
+      ].join("\n");
     case "active":
       return [
         "\u7528\u6CD5: csh rewrite active [--json]",
@@ -1819,7 +2092,7 @@ function rewriteHelpText(sub) {
       ].join("\n");
     default:
       return [
-        "\u7528\u6CD5: csh rewrite <subcommand> [options]   (\u964DAI / \u964D\u91CD)",
+        "\u7528\u6CD5: csh rewrite <subcommand> [options]   (\u964DAI / \u964D\u91CD / \u589E\u52A0\u91CD\u590D\u7387)",
         "",
         "\u5B50\u547D\u4EE4:",
         "  platforms    \u5217\u51FA\u5168\u90E8 14 \u4E2A\u652F\u6301\u7684\u68C0\u6D4B/\u6539\u5199\u5E73\u53F0",
@@ -1829,6 +2102,9 @@ function rewriteHelpText(sub) {
         "  file         \u63D0\u4EA4\u6587\u6863\u964DAI / \u964D\u91CD\u4EFB\u52A1\uFF08\u652F\u6301 --wait \u8F6E\u8BE2\u5E76 --out \u81EA\u52A8\u4E0B\u8F7D\uFF09",
         "  file-request \u6309 requestId \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1",
         "  job-status   \u67E5\u8BE2\u6587\u6863\u6539\u5199\u4EFB\u52A1\u72B6\u6001\uFF08\u9700 --job-id \u4E0E --access-token\uFF0C\u6216 --status-url\uFF09",
+        "  boost-quote  \u589E\u52A0\u91CD\u590D\u7387\uFF08\u53C2\u8003\u6587\u732E\u589E\u91CD\uFF09\u524D\u8BE2\u4EF7\uFF08\u6309\u5168\u6587\u5B57\u6570\uFF0C\u8FD4\u56DE billingSummary\uFF09",
+        "  boost        \u589E\u52A0\u91CD\u590D\u7387\uFF08\u9ED8\u8BA4\u81EA\u52A8\u7B49\u5F85\u5B8C\u6210\u5E76\u76F4\u63A5\u8F93\u51FA\u6700\u7EC8\u589E\u91CD\u6587\u6863/\u6B63\u6587\uFF09",
+        "  boost-status \u67E5\u8BE2\u589E\u52A0\u91CD\u590D\u7387\u4EFB\u52A1\u72B6\u6001\u5E76\u5BFC\u51FA\u6700\u7EC8\u7ED3\u679C\uFF08\u65AD\u70B9\u6062\u590D\u7528\uFF09",
         "  active       \u67E5\u8BE2\u5F53\u524D\u7528\u6237\u662F\u5426\u6709\u6B63\u5728\u6267\u884C\u7684\u6587\u6863\u4EFB\u52A1\u9501",
         "  history      \u67E5\u770B\u6539\u5199\u5386\u53F2\u8BB0\u5F55\uFF08\u542B\u6570\u5B57\u578B rewriteRecordId\uFF09",
         "  download     \u4E0B\u8F7D\u5DF2\u5B8C\u6210\u7684\u6539\u5199\u7ED3\u679C\u6587\u4EF6\uFF08--record-id <\u6570\u5B57ID> \u6216 --url\uFF09",
@@ -2238,6 +2514,234 @@ async function runRewriteCommand(ctx) {
     emitResult(ctx.output, data, [JSON.stringify(data, null, 2)]);
     return;
   }
+  if (sub === "boost-quote") {
+    const source = await resolveBoostInput(ctx.args.flags);
+    const client = createAuthedClient2(ctx);
+    const { data } = await client.uploadBlobJson("/api/agent/quote", source.bytes, source.filename);
+    const raw = data.data ?? data;
+    const billing = raw.billing ?? {};
+    const isMemberFree = billing.access === "member";
+    const payableFen = isMemberFree ? 0 : Math.max(0, Number(billing.amountFen ?? 0));
+    const walletAvailableFen = typeof billing.walletAvailableFen === "number" ? billing.walletAvailableFen : null;
+    const shortfallFen = !isMemberFree && walletAvailableFen !== null && payableFen > walletAvailableFen ? payableFen - walletAvailableFen : 0;
+    const sufficient = billing.sufficient !== false;
+    const rechargeUrl = `${client.baseUrl}/payment/wallet`;
+    const packagesUrl = `${client.baseUrl}/payment/packages`;
+    const billingGuidance = isMemberFree ? "\u5F53\u524D\u8D26\u53F7\u5728\u4F1A\u5458\u65F6\u957F\u6709\u6548\u671F\u5185\uFF0C\u589E\u52A0\u91CD\u590D\u7387\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\u4F59\u989D\uFF0C\u8BA1\u5165\u6EDA\u52A8\u5B57\u6570\u989D\u5EA6\uFF09\u3002" : payableFen > 0 ? "\u5F53\u524D\u8D26\u53F7\u4E0D\u5728\u4F1A\u5458\u6709\u6548\u671F\u5185\uFF0C\u672C\u6B21\u6309\u5168\u6587\u5B57\u6570\u4ECE\u94B1\u5305\u9884\u51BB\u7ED3\uFF08\u96F6\u4EA7\u51FA\u5931\u8D25\u81EA\u52A8\u9000\u56DE\uFF09\uFF1B\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\u540E\u6709\u6548\u671F\u5185\u514D\u8D39\u4E0D\u6263\u94B1\u5305\u3002" : "\u5F53\u524D\u4EFB\u52A1\u514D\u8D39\uFF0C\u65E0\u9700\u6263\u8D39\u3002";
+    const billingSummary = {
+      mode: isMemberFree ? "member_free" : payableFen > 0 ? "wallet" : "free",
+      isMemberFree,
+      payableFen,
+      payableYuan: (payableFen / 100).toFixed(2),
+      walletAvailableFen,
+      shortfallFen,
+      shortfallYuan: (shortfallFen / 100).toFixed(2),
+      sufficient,
+      advice: billingGuidance
+    };
+    const payload = {
+      ...raw,
+      isMemberFree,
+      billingGuidance,
+      billingSummary,
+      rechargeUrl,
+      packagesUrl
+    };
+    emitResult(ctx.output, payload, [
+      `\u6587\u4EF6: ${String(raw.fileName ?? source.filename)}`,
+      `\u5168\u6587\u5B57\u6570: ${String(raw.charCount ?? "-")}\uFF08\u53EF\u589E\u91CD\u6BB5\u843D: ${String(raw.rewritableParagraphs ?? "-")} \u6BB5\uFF09`,
+      `\u8BA1\u8D39\u65B9\u5F0F: ${String(billing.label ?? billing.access ?? "-")}`,
+      `\u9884\u4F30\u8D39\u7528: ${isMemberFree ? "\xA50.00\uFF08\u4F1A\u5458\u65F6\u957F\u5185\u514D\u8D39\uFF09" : formatFenToYuan(payableFen)}`,
+      `\u8BA1\u8D39\u8BF4\u660E: ${billingGuidance}`,
+      ...walletAvailableFen !== null ? [`\u5F53\u524D\u94B1\u5305\u4F59\u989D: ${formatFenToYuan(walletAvailableFen)}`] : [],
+      ...!sufficient ? [
+        `\u94B1\u5305\u4F59\u989D\u4E0D\u8DB3\uFF08\u8FD8\u5DEE ${formatFenToYuan(shortfallFen)}\uFF09\uFF0C\u53EF\u4EFB\u9009\u5176\u4E00\uFF1A`,
+        `  \u65B9\u6848 A\uFF08\u6309\u6B21\u5145\u94B1\u5305\uFF09\uFF1A${rechargeUrl}`,
+        `  \u65B9\u6848 B\uFF08\u5F00\u4F1A\u5458\u65F6\u957F\u514D\u8D39\u7528\uFF09\uFF1A${packagesUrl}`
+      ] : []
+    ]);
+    return;
+  }
+  if (sub === "boost") {
+    const source = await resolveBoostInput(ctx.args.flags);
+    const platform = normalizePlatformOrThrow(
+      getStringFlag(ctx.args.flags, "platform") || "cnki"
+    );
+    const language = getStringFlag(ctx.args.flags, "lang", "language") || "zh";
+    if (!REWRITE_LANGUAGES.has(language)) {
+      throw new CliError(`\u65E0\u6548\u7684 --lang "${language}"\uFF0C\u53EF\u9009\uFF1Azh\u3001en`, {
+        code: "INVALID_LANGUAGE",
+        exitCode: EXIT_CODES.USAGE_ERROR
+      });
+    }
+    const mode = (getStringFlag(ctx.args.flags, "mode") || "blend").toLowerCase();
+    if (!BOOST_MODES.has(mode)) {
+      throw new CliError(`\u65E0\u6548\u7684 --mode "${mode}"\uFF0C\u53EF\u9009\uFF1Ablend\uFF08\u81EA\u7136\u878D\u5408\uFF09\u3001quote\uFF08\u89C4\u8303\u5F15\u8FF0\uFF09`, {
+        code: "INVALID_BOOST_MODE",
+        exitCode: EXIT_CODES.USAGE_ERROR
+      });
+    }
+    const rawTarget = getNumberFlag(ctx.args.flags, "target") ?? getNumberFlag(ctx.args.flags, "target-increase") ?? 8;
+    const targetIncreasePercent = Math.min(25, Math.max(2, Math.round(rawTarget)));
+    const prompt = getStringFlag(ctx.args.flags, "prompt")?.trim();
+    const requestId = getStringFlag(ctx.args.flags, "request-id") || `cliboost_${randomUUID2().replace(/-/g, "").slice(0, 24)}`;
+    const noWait = getBooleanFlag(ctx.args.flags, "no-wait");
+    const outPath = getStringFlag(ctx.args.flags, "out");
+    const reportOutPath = getStringFlag(ctx.args.flags, "report-out");
+    const pollIntervalSec = Math.max(
+      2,
+      getNumberFlag(ctx.args.flags, "poll-interval") ?? 4
+    );
+    const timeoutSec = Math.max(
+      30,
+      getNumberFlag(ctx.args.flags, "timeout") ?? 900
+    );
+    const client = createAuthedClient2(ctx);
+    logProgress(
+      ctx.output,
+      `\u6B63\u5728\u4E0A\u4F20\u6587\u6863\u5E76\u542F\u52A8\u53C2\u8003\u6587\u732E\u589E\u91CD\uFF08\u76EE\u6807 +${targetIncreasePercent}%\uFF0C${mode === "quote" ? "\u89C4\u8303\u5F15\u8FF0" : "\u81EA\u7136\u878D\u5408"}\uFF09...`
+    );
+    const { data: created } = await client.uploadBlobJson(
+      "/api/agent/sessions",
+      source.bytes,
+      source.filename,
+      {
+        goal: "boost",
+        platform,
+        language,
+        preset: mode === "quote" ? "boost_quote" : "boost_blend",
+        autoStart: "true",
+        targetIncreasePercent: String(targetIncreasePercent),
+        targetRisk: String(targetIncreasePercent),
+        requestId,
+        ...prompt ? { prompt } : {}
+      },
+      { timeoutMs: 12e4 }
+    );
+    let session = created.data?.session ?? {};
+    let localBilling = created.data?.localBilling ?? null;
+    const sessionId = String(session.id ?? "");
+    if (!sessionId) {
+      throw new CliError("\u670D\u52A1\u7AEF\u672A\u8FD4\u56DE\u589E\u91CD\u4EFB\u52A1\u7F16\u53F7\uFF08sessionId\uFF09", {
+        code: "INVALID_RESPONSE",
+        exitCode: EXIT_CODES.GENERAL_ERROR
+      });
+    }
+    if (noWait) {
+      const payload = {
+        sessionId,
+        requestId,
+        status: session.status ?? "diagnosing",
+        fileName: session.fileName ?? source.filename,
+        platform,
+        language,
+        targetIncreasePercent,
+        mode,
+        localBilling
+      };
+      emitResult(ctx.output, payload, [
+        `\u589E\u52A0\u91CD\u590D\u7387\u4EFB\u52A1\u5DF2\u63D0\u4EA4\uFF1AsessionId=${sessionId}`,
+        `\u8BF7\u6C42\u7F16\u53F7\uFF1A${requestId}`,
+        `\u5F53\u524D\u72B6\u6001\uFF1A${formatBoostStatusLabel(String(session.status ?? "diagnosing"))}`,
+        `\u67E5\u8BE2\u4E0E\u83B7\u53D6\u6700\u7EC8\u7ED3\u679C\uFF1Acsh rewrite boost-status --session-id ${sessionId}${outPath ? ` --out ${outPath}` : ""}`
+      ]);
+      return;
+    }
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutSec * 1e3;
+    let lastProgressLine = "";
+    let lastProgressLoggedAt = 0;
+    while (!TERMINAL_BOOST_STATUSES.has(String(session.status ?? ""))) {
+      const overview = session.overview ?? {};
+      const revised = Number(overview.revisedCount ?? 0);
+      const total = Number(overview.rewritableParagraphs ?? 0);
+      const statusText = formatBoostStatusLabel(String(session.status ?? ""));
+      const progressLine = total > 0 ? `\u589E\u52A0\u91CD\u590D\u7387\u8FDB\u5EA6\uFF1A${statusText}\uFF08\u5DF2\u589E\u91CD ${revised}/${total} \u6BB5\uFF09` : `\u589E\u52A0\u91CD\u590D\u7387\u8FDB\u5EA6\uFF1A${statusText}`;
+      const now = Date.now();
+      if (progressLine !== lastProgressLine) {
+        logProgress(ctx.output, progressLine);
+        lastProgressLine = progressLine;
+        lastProgressLoggedAt = now;
+      } else if (now - lastProgressLoggedAt >= 15e3) {
+        const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1e3));
+        logProgress(ctx.output, `${progressLine}\uFF08\u5DF2\u7528\u65F6 ${elapsedSec}s\uFF09`);
+        lastProgressLoggedAt = now;
+      }
+      if (Date.now() >= deadline) {
+        throw new CliError(
+          `\u7B49\u5F85\u589E\u52A0\u91CD\u590D\u7387\u8D85\u65F6\uFF08>${timeoutSec}s\uFF09\uFF0C\u8BF7\u52FF\u91CD\u590D\u63D0\u4EA4\uFF0C\u53EF\u4F7F\u7528 \`csh rewrite boost-status --session-id ${sessionId}\` \u6216\u590D\u7528 \`--request-id ${requestId}\` \u83B7\u53D6\u6700\u7EC8\u7ED3\u679C`,
+          {
+            code: "POLL_TIMEOUT",
+            exitCode: EXIT_CODES.NETWORK_OR_TIMEOUT,
+            details: { sessionId, requestId, status: session.status }
+          }
+        );
+      }
+      await sleep2(pollIntervalSec * 1e3);
+      const { data: pollRes } = await client.requestJson(`/api/agent/sessions/${encodeURIComponent(sessionId)}`, {
+        timeoutMs: 3e4
+      });
+      if (pollRes.data?.session) {
+        session = pollRes.data.session;
+      }
+      if (pollRes.data?.localBilling) {
+        localBilling = pollRes.data.localBilling;
+      }
+    }
+    await exportAndEmitBoostResult({
+      ctx,
+      client,
+      sessionId,
+      requestId,
+      session,
+      localBilling,
+      source,
+      outPath,
+      reportOutPath
+    });
+    return;
+  }
+  if (sub === "boost-status") {
+    const sessionId = ctx.args.positionals[2] || requireStringFlag(ctx.args.flags, "session-id", "\u589E\u52A0\u91CD\u590D\u7387\u4EFB\u52A1 ID");
+    const outPath = getStringFlag(ctx.args.flags, "out");
+    const reportOutPath = getStringFlag(ctx.args.flags, "report-out");
+    const client = createAuthedClient2(ctx);
+    const { data: res } = await client.requestJson(`/api/agent/sessions/${encodeURIComponent(sessionId)}`, {
+      timeoutMs: 3e4
+    });
+    const session = res.data?.session ?? {};
+    const localBilling = res.data?.localBilling ?? null;
+    const status = String(session.status ?? "");
+    if (TERMINAL_BOOST_STATUSES.has(status)) {
+      await exportAndEmitBoostResult({
+        ctx,
+        client,
+        sessionId,
+        session,
+        localBilling,
+        outPath,
+        reportOutPath
+      });
+      return;
+    }
+    const overview = session.overview ?? {};
+    const payload = {
+      sessionId,
+      status,
+      fileName: session.fileName,
+      platform: session.platform,
+      language: session.language,
+      charCount: session.charCount,
+      revisedCount: Number(overview.revisedCount ?? 0),
+      overview,
+      localBilling
+    };
+    emitResult(ctx.output, payload, [
+      `\u589E\u52A0\u91CD\u590D\u7387\u4EFB\u52A1\u72B6\u6001\uFF1A${formatBoostStatusLabel(status)}\uFF08sessionId: ${sessionId}\uFF09`,
+      `\u5DF2\u589E\u91CD\u6BB5\u843D\uFF1A${String(overview.revisedCount ?? 0)} / ${String(overview.rewritableParagraphs ?? 0)}`
+    ]);
+    return;
+  }
   if (sub === "download") {
     const recordId = getStringFlag(ctx.args.flags, "record-id")?.trim();
     const rawUrl = getStringFlag(ctx.args.flags, "url")?.trim();
@@ -2365,6 +2869,66 @@ function detectHelpText(sub) {
       ].join("\n");
   }
 }
+function formatDetectRiskLevel(raw) {
+  const value = String(raw ?? "").trim().toLowerCase();
+  switch (value) {
+    case "high":
+      return "\u9AD8\u98CE\u9669 (high)";
+    case "medium":
+      return "\u4E2D\u98CE\u9669 (medium)";
+    case "low":
+      return "\u4F4E\u98CE\u9669 (low)";
+    case "none":
+      return "\u65E0\u98CE\u9669 (none)";
+    default:
+      return value || "-";
+  }
+}
+function formatRatioPercent(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return String(raw ?? "-");
+  return `${num}%`;
+}
+function formatDetectFileStatusLabel(status, progress) {
+  if (status === "done" || status === "completed") return "\u68C0\u6D4B\u5B8C\u6210 (100%)";
+  const curr = Number(progress?.current);
+  const total = Number(progress?.total);
+  const pct = Number.isFinite(curr) && Number.isFinite(total) && total > 0 ? Math.min(100, Math.round(curr / total * 100)) : null;
+  if (status === "processing" || status === "pending") {
+    if (pct !== null && total >= 4 && curr >= 3) {
+      return `\u6253\u5305\u4FDD\u5B58\u62A5\u544A\u4E2D (${pct}%)`;
+    }
+    return pct !== null ? `\u4E91\u7AEF\u68C0\u6D4B\u5206\u6790\u4E2D (${pct}%)` : "\u4E91\u7AEF\u68C0\u6D4B\u5206\u6790\u4E2D";
+  }
+  return pct !== null ? `${status} (${pct}%)` : status;
+}
+function buildDetectBillingSummary(rawQuote, baseUrl) {
+  const isMemberFree = rawQuote.hasActiveSubscription === true || rawQuote.walletAccess === "member" || rawQuote.chargeKind === "membership";
+  const servicePriceFen = Number(rawQuote.servicePriceFen ?? 0);
+  const payableFen = isMemberFree ? 0 : Math.max(0, servicePriceFen);
+  const walletAvailableFen = typeof rawQuote.walletAvailableFen === "number" ? rawQuote.walletAvailableFen : null;
+  const shortfallFen = !isMemberFree && walletAvailableFen !== null && payableFen > walletAvailableFen ? payableFen - walletAvailableFen : 0;
+  const rechargeUrl = `${baseUrl}/payment/wallet`;
+  const packagesUrl = `${baseUrl}/payment/packages`;
+  const billingGuidance = isMemberFree ? "\u5F53\u524D\u8D26\u53F7\u5728\u4F1A\u5458\u65F6\u957F\u6709\u6548\u671F\u5185\uFF0CAIGC \u68C0\u6D4B\u514D\u8D39\uFF08\u4E0D\u6263\u94B1\u5305\u4F59\u989D\uFF09\u3002" : payableFen > 0 ? "\u5F53\u524D\u8D26\u53F7\u4E0D\u5728\u4F1A\u5458\u6709\u6548\u671F\u5185\uFF0C\u672C\u6B21\u6309\u540E\u53F0\u4EF7\u683C\u4ECE\u94B1\u5305\u6263\u8D39\uFF1B\u5F00\u901A\u4F1A\u5458\u65F6\u957F\u5957\u9910\u540E\u6709\u6548\u671F\u5185\u68C0\u6D4B\u514D\u8D39\u4E0D\u6263\u94B1\u5305\u3002" : "\u5F53\u524D\u68C0\u6D4B\u514D\u8D39\uFF0C\u65E0\u9700\u6263\u8D39\u3002";
+  return {
+    isMemberFree,
+    billingGuidance,
+    rechargeUrl,
+    packagesUrl,
+    billingSummary: {
+      mode: isMemberFree ? "member_free" : payableFen > 0 ? "wallet" : "free",
+      isMemberFree,
+      payableFen,
+      payableYuan: (payableFen / 100).toFixed(2),
+      walletAvailableFen,
+      shortfallFen,
+      shortfallYuan: (shortfallFen / 100).toFixed(2),
+      sufficient: rawQuote.sufficient !== false,
+      advice: billingGuidance
+    }
+  };
+}
 async function runDetectCommand(ctx) {
   const sub = ctx.args.positionals[1];
   if (!sub || sub === "help") {
@@ -2379,16 +2943,22 @@ async function runDetectCommand(ctx) {
       method: "POST",
       body: { text }
     });
+    const rawQuote = data.data ?? data;
+    const summary = buildDetectBillingSummary(rawQuote, client.baseUrl);
     const quote = {
-      ...data.data ?? data,
-      rechargeUrl: `${client.baseUrl}/payment/wallet`,
-      packagesUrl: `${client.baseUrl}/payment/packages`
+      ...rawQuote,
+      ...summary
     };
     emitResult(ctx.output, quote, [
       `\u68C0\u6D4B\u5B57\u6570: ${String(quote.charCount ?? "-")}`,
       `\u8BA1\u8D39\u65B9\u5F0F: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
-      `\u9884\u4F30\u8D39\u7528: ${formatFenToYuan(quote.servicePriceFen)}`,
-      ...quote.sufficient === false ? [`\u4F59\u989D\u6216\u989D\u5EA6\u4E0D\u8DB3\uFF0C\u8BF7\u524D\u5F80\u5B98\u7F51\u5145\u503C\uFF1A${String(quote.rechargeUrl)}`] : []
+      `\u9884\u4F30\u8D39\u7528: ${summary.isMemberFree ? "\xA50.00\uFF08\u4F1A\u5458\u65F6\u957F\u5185\u514D\u8D39\uFF09" : formatFenToYuan(quote.servicePriceFen)}`,
+      `\u8BA1\u8D39\u8BF4\u660E: ${summary.billingGuidance}`,
+      ...quote.sufficient === false ? [
+        `\u4F59\u989D\u6216\u989D\u5EA6\u4E0D\u8DB3\uFF0C\u53EF\u4EFB\u9009\u5176\u4E00\uFF1A`,
+        `  \u65B9\u6848 A\uFF08\u6309\u6B21\u5145\u94B1\u5305\uFF09\uFF1A${summary.rechargeUrl}`,
+        `  \u65B9\u6848 B\uFF08\u5F00\u4F1A\u5458\u65F6\u957F\u514D\u8D39\u7528\uFF09\uFF1A${summary.packagesUrl}`
+      ] : []
     ]);
     return;
   }
@@ -2415,12 +2985,20 @@ async function runDetectCommand(ctx) {
       requestId,
       ...data.data ?? data
     };
+    const confidenceNum = Number(payload.confidence);
+    const hasConfidence = Number.isFinite(confidenceNum);
+    const descriptions = Array.isArray(payload.descriptions) ? payload.descriptions.filter(
+      (item) => typeof item === "string" && Boolean(item.trim())
+    ) : [];
     emitResult(ctx.output, payload, [
       `\u68C0\u6D4B\u5B8C\u6210\uFF08requestId: ${requestId}\uFF09`,
-      `AI \u7279\u5F81\u5360\u6BD4: ${String(payload.aiFeatureRatio ?? "-")}`,
-      `\u7591\u4F3C AI \u5360\u6BD4: ${String(payload.suspectRatio ?? "-")}`,
-      `\u4EBA\u5DE5\u5360\u6BD4: ${String(payload.humanRatio ?? "-")}`,
-      `\u98CE\u9669\u7B49\u7EA7: ${String(payload.riskLevel ?? payload.label ?? "-")}`
+      ...hasConfidence ? [`\u7EFC\u5408 AIGC \u53C2\u8003\u7387: ${confidenceNum.toFixed(2)}%`] : [],
+      ...payload.charCount !== void 0 ? [`\u68C0\u6D4B\u5B57\u6570: ${String(payload.charCount)}`] : [],
+      ...payload.aiFeatureRatio !== void 0 ? [`AI \u7279\u5F81\u5360\u6BD4: ${formatRatioPercent(payload.aiFeatureRatio)}`] : [],
+      ...payload.suspectRatio !== void 0 ? [`\u7591\u4F3C AI \u5360\u6BD4: ${formatRatioPercent(payload.suspectRatio)}`] : [],
+      ...payload.humanRatio !== void 0 ? [`\u4EBA\u5DE5\u5360\u6BD4: ${formatRatioPercent(payload.humanRatio)}`] : [],
+      `\u98CE\u9669\u7B49\u7EA7: ${formatDetectRiskLevel(payload.riskLevel ?? payload.label)}`,
+      ...descriptions.length > 0 ? [`\u68C0\u6D4B\u6458\u8981: ${descriptions.join("\uFF1B")}`] : []
     ]);
     return;
   }
@@ -2444,17 +3022,23 @@ async function runDetectCommand(ctx) {
     );
     const client = createAuthedClient3(ctx);
     const { data } = await client.uploadFileJson("/api/rewrite/detect/aigc/file/quote", filePath);
+    const rawQuote = data.data ?? data;
+    const summary = buildDetectBillingSummary(rawQuote, client.baseUrl);
     const quote = {
-      ...data.data ?? data,
-      rechargeUrl: `${client.baseUrl}/payment/wallet`,
-      packagesUrl: `${client.baseUrl}/payment/packages`
+      ...rawQuote,
+      ...summary
     };
     emitResult(ctx.output, quote, [
       `\u6587\u4EF6: ${String(quote.sourceName ?? path5.basename(filePath))}`,
       `\u63D0\u53D6\u5B57\u6570: ${String(quote.extractedChars ?? "-")}`,
       `\u8BA1\u8D39\u65B9\u5F0F: ${String(quote.billingLabel ?? quote.chargeKind ?? "-")}`,
-      `\u9884\u4F30\u8D39\u7528: ${formatFenToYuan(quote.servicePriceFen)}`,
-      ...quote.sufficient === false ? [`\u4F59\u989D\u6216\u989D\u5EA6\u4E0D\u8DB3\uFF0C\u8BF7\u524D\u5F80\u5B98\u7F51\u5145\u503C\uFF1A${String(quote.rechargeUrl)}`] : []
+      `\u9884\u4F30\u8D39\u7528: ${summary.isMemberFree ? "\xA50.00\uFF08\u4F1A\u5458\u65F6\u957F\u5185\u514D\u8D39\uFF09" : formatFenToYuan(quote.servicePriceFen)}`,
+      `\u8BA1\u8D39\u8BF4\u660E: ${summary.billingGuidance}`,
+      ...quote.sufficient === false ? [
+        `\u4F59\u989D\u6216\u989D\u5EA6\u4E0D\u8DB3\uFF0C\u53EF\u4EFB\u9009\u5176\u4E00\uFF1A`,
+        `  \u65B9\u6848 A\uFF08\u6309\u6B21\u5145\u94B1\u5305\uFF09\uFF1A${summary.rechargeUrl}`,
+        `  \u65B9\u6848 B\uFF08\u5F00\u4F1A\u5458\u65F6\u957F\u514D\u8D39\u7528\uFF09\uFF1A${summary.packagesUrl}`
+      ] : []
     ]);
     return;
   }
@@ -2510,7 +3094,11 @@ async function runDetectCommand(ctx) {
       const { data: pollRes } = await client.requestJson(`/api/rewrite/detect/aigc/file/jobs/${encodeURIComponent(String(taskId))}`);
       latest = pollRes.data ?? pollRes;
       const status = String(latest.status ?? "");
-      logProgress(ctx.output, `\u6587\u6863\u68C0\u6D4B\u72B6\u6001\uFF1A${status}`);
+      const progress = latest.progress;
+      logProgress(
+        ctx.output,
+        `\u6587\u6863\u68C0\u6D4B\u8FDB\u5EA6\uFF1A${formatDetectFileStatusLabel(status, progress)}`
+      );
       if (TERMINAL_DETECT_STATUSES.has(status)) {
         break;
       }
@@ -2550,15 +3138,19 @@ async function runDetectCommand(ctx) {
       const dest = resolveDownloadDestination(outPath, downloaded.filename);
       savedPath = writeOutputFile(dest, downloaded.buffer);
     }
+    const reportPageUrl = latest.workspaceId ? `${client.baseUrl}/reports/view?reportId=${encodeURIComponent(String(latest.workspaceId))}` : void 0;
+    const absoluteDownloadUrl = reportObj?.url ? client.resolveUrl(reportObj.url) : void 0;
     const payload = {
       requestId,
       ...latest,
+      ...reportPageUrl ? { reportPageUrl } : {},
+      ...absoluteDownloadUrl ? { downloadUrl: absoluteDownloadUrl } : {},
       ...savedPath ? { savedPath } : {}
     };
     emitResult(ctx.output, payload, [
       `\u6587\u6863 AIGC \u68C0\u6D4B\u5B8C\u6210\uFF1AtaskId=${String(taskId)}`,
-      ...latest.workspaceId ? [`\u5728\u7EBF\u62A5\u544A ID\uFF1A${String(latest.workspaceId)}`] : [],
-      ...reportObj?.url ? [`\u62A5\u544A\u4E0B\u8F7D\u5730\u5740\uFF1A${reportObj.url}`] : [],
+      ...reportPageUrl ? [`\u5728\u7EBF\u4EA4\u4E92\u62A5\u544A\u4E0E\u964DAI\uFF1A${reportPageUrl}`] : [],
+      ...absoluteDownloadUrl ? [`ZIP \u62A5\u544A\u4E0B\u8F7D\u5730\u5740\uFF1A${absoluteDownloadUrl}`] : [],
       ...savedPath ? [`\u62A5\u544A\u5DF2\u4FDD\u5B58\u5230\uFF1A${savedPath}`] : []
     ]);
     return;
@@ -3741,17 +4333,17 @@ async function runUpgradeCommand(ctx, cliVersion) {
 }
 
 // packages/cli/src/cli.ts
-var CLI_VERSION = "0.1.4";
+var CLI_VERSION = "0.1.5";
 function rootHelpText() {
   return [
-    `\u521B\u4E09\u597D CLI (csh / chuangsanhao-cli v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,
+    `\u521B\u4E09\u597D CLI (csh / chuangsanhao-cli v${CLI_VERSION}) \u2014 \u964DAI / \u964D\u91CD / \u589E\u52A0\u91CD\u590D\u7387 / \u67E5AI / \u95EE\u5377\u5DE5\u5177`,
     "",
     "\u7528\u6CD5: csh <group> <subcommand> [options]",
     "",
     "\u547D\u4EE4\u7EC4:",
     "  auth       \u5FAE\u4FE1\u626B\u7801\u767B\u5F55\u3001\u8D26\u53F7\u5BC6\u7801\u767B\u5F55\u4E0E\u4EE4\u724C\u7BA1\u7406",
     "  account    \u67E5\u770B\u5F53\u524D\u7528\u6237\u4FE1\u606F\u3001\u94B1\u5305\u4F59\u989D\u4E0E\u989D\u5EA6",
-    "  rewrite    \u964DAI / \u964D\u91CD\uFF08\u6587\u672C\u6D41\u5F0F\u6539\u5199\u4E0E .docx/.txt \u6587\u6863\u6539\u5199\uFF09",
+    "  rewrite    \u964DAI / \u964D\u91CD / \u589E\u52A0\u91CD\u590D\u7387\uFF08\u6587\u672C\u6D41\u5F0F\u6539\u5199\u3001\u6587\u6863\u6539\u5199\u4E0E\u53C2\u8003\u6587\u732E\u589E\u91CD\uFF09",
     "  detect     \u67E5AI / AIGC \u68C0\u6D4B\uFF08\u6587\u672C\u4E0E\u6587\u6863\u68C0\u6D4B\u3001\u62A5\u544A\u4E0B\u8F7D\uFF09",
     "  survey     \u95EE\u5377\u5DE5\u5177\uFF08\u5BFC\u5165\u89E3\u6790\u3001\u8BCA\u65AD\u3001AI\u751F\u6210/\u5B9A\u5236\u3001\u62A5\u4EF7\u4E0B\u5355\u3001\u7B54\u5377\u5BFC\u51FA\uFF09",
     "  skill      \u4E00\u952E\u5B89\u88C5\u6216\u7BA1\u7406\u5185\u7F6E AI Agent Skill\uFF08csh-assistant\uFF09",

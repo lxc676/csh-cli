@@ -53,8 +53,8 @@ export function buildMembershipSummary(
       ? `有效（剩余 ${remainingLabel}，到期 ${validExpiry!.toLocaleString("zh-CN")}）`
       : "未开通或已过期（非会员按千字扣钱包）",
     benefits: active
-      ? "有效期内文本与文档降AI/降重免费（不扣钱包余额）"
-      : "开通会员时长套餐后，有效期内文本与文档降AI/降重均免费不扣钱包",
+      ? "有效期内降AI、降重、增加重复率与 AIGC 检测均免费（不扣钱包余额）"
+      : "开通会员时长套餐后，有效期内降AI、降重、增加重复率与 AIGC 检测均免费不扣钱包",
     packagesUrl,
   };
 }
@@ -265,10 +265,67 @@ export async function runAccountCommand(ctx: CommandContext): Promise<void> {
       success?: boolean;
       data?: Record<string, unknown>;
     }>("/api/rewrite/quota");
-    const payload = data.data ?? data;
-    emitResult(ctx.output, payload, [
-      `改写/检测额度快照: ${JSON.stringify(payload)}`,
-    ]);
+    const payload = (data.data ?? data) as Record<string, unknown>;
+    const enabled = Boolean(payload.enabled);
+    const overrideMode = String(payload.overrideMode ?? "normal");
+    const exemptReason = String(payload.exemptReason ?? "");
+    const exemptLabel =
+      exemptReason === "admin"
+        ? "管理员免限"
+        : exemptReason === "wallet"
+          ? "钱包付费免限"
+          : "白名单免限";
+    const windows = Array.isArray(payload.windows)
+      ? (payload.windows as Array<Record<string, unknown>>)
+      : [];
+    const recentRecords = Array.isArray(payload.recentRecords)
+      ? (payload.recentRecords as Array<Record<string, unknown>>)
+      : [];
+    const lines: string[] = [
+      `滚动字数限额: ${
+        overrideMode === "exempt"
+          ? `已豁免（${exemptLabel}）`
+          : enabled
+            ? "已启用"
+            : "未启用（不限）"
+      }`,
+    ];
+    if (overrideMode !== "exempt" && windows.length > 0) {
+      for (const win of windows) {
+        const label = String(win.label ?? `${String(win.minutes ?? "?")}分钟`);
+        const used = Number(win.usedChars ?? 0);
+        const limit = Number(win.limitChars ?? 0);
+        const rem = Number(win.remainingChars ?? Math.max(0, limit - used));
+        const pct = limit > 0 ? ((used / limit) * 100).toFixed(1) : "0.0";
+        lines.push(
+          `  - ${label}: 已用 ${used.toLocaleString()} / ${limit.toLocaleString()} 字 (${pct}%)，剩余 ${rem.toLocaleString()} 字`,
+        );
+      }
+    }
+    if (recentRecords.length > 0) {
+      const preview = recentRecords.slice(0, 3);
+      lines.push(
+        `最近使用记录（显示最新 ${preview.length} / 共 ${recentRecords.length} 条）:`,
+      );
+      for (const rec of preview) {
+        const label = String(rec.sourceLabel ?? rec.recordType ?? "处理");
+        const chars = Number(rec.billableChars ?? 0).toLocaleString();
+        const st =
+          rec.status === "consumed"
+            ? "已计入"
+            : rec.status === "reserved"
+              ? "处理中"
+              : "已退回";
+        const ts =
+          typeof rec.createdAt === "string" && !Number.isNaN(Date.parse(rec.createdAt))
+            ? new Date(rec.createdAt).toLocaleString("zh-CN")
+            : String(rec.createdAt ?? "-");
+        lines.push(`  - ${ts} | ${label} | ${chars} 字 | ${st}`);
+      }
+    } else {
+      lines.push("最近使用记录: 暂无");
+    }
+    emitResult(ctx.output, payload, lines);
     return;
   }
 

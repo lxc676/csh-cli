@@ -1033,4 +1033,273 @@ describe("csh CLI end-to-end command flows", () => {
     expect((spreadOut.data as any).rewriteRecordId).toBe(5566);
     expect((spreadOut.data as any).requestId).toBe("req-spread");
   });
+
+  it("supports `rewrite boost-quote` and `rewrite boost` returning final boosted output directly", async () => {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ baseUrl: "https://c.cpaper.top", token: "tok" }),
+      "utf8",
+    );
+
+    let sessionPollCount = 0;
+    let capturedForm: FormData | null = null;
+    const mock = createMockFetch((req) => {
+      if (req.url === "https://c.cpaper.top/api/agent/quote") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            fileName: "paper.txt",
+            charCount: 3200,
+            rewritableChars: 2800,
+            totalParagraphs: 12,
+            rewritableParagraphs: 9,
+            billingBasis: "full_document_chars",
+            billing: {
+              access: "wallet",
+              amountFen: 160,
+              unitPriceFen: 40,
+              billingMode: "per_1000_words",
+              quantity: 4,
+              unitLabel: "千字",
+              wordCount: 3200,
+              walletAvailableFen: 500,
+              sufficient: true,
+              label: "¥0.40/千字 · 预计 ¥1.60",
+              description: "按全文 3200 字向上计为 4 千字预冻结",
+            },
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/agent/sessions" && req.method === "POST") {
+        if (req.body instanceof FormData) {
+          capturedForm = req.body;
+        }
+        return makeJsonResponse(
+          {
+            success: true,
+            data: {
+              session: {
+                id: "sess_boost_1",
+                fileName: "paper.txt",
+                fileExt: ".txt",
+                platform: "cnki",
+                language: "zh",
+                goal: "boost",
+                status: "running",
+                charCount: 3200,
+                overview: {
+                  totalParagraphs: 12,
+                  rewritableParagraphs: 9,
+                  revisedCount: 2,
+                },
+                messages: [],
+              },
+              localBilling: {
+                access: "wallet",
+                chargedFen: 160,
+                holdState: "held",
+                charCount: 3200,
+              },
+            },
+          },
+          { status: 201 },
+        );
+      }
+      if (req.url === "https://c.cpaper.top/api/agent/sessions/sess_boost_1") {
+        sessionPollCount += 1;
+        return makeJsonResponse({
+          success: true,
+          data: {
+            session: {
+              id: "sess_boost_1",
+              fileName: "paper.txt",
+              fileExt: ".txt",
+              platform: "cnki",
+              language: "zh",
+              goal: "boost",
+              status: "completed",
+              charCount: 3200,
+              overview: {
+                totalParagraphs: 12,
+                rewritableParagraphs: 9,
+                revisedCount: 5,
+              },
+              messages: [
+                {
+                  id: "m1",
+                  role: "assistant",
+                  content: "增重完成",
+                  card: {
+                    kind: "completion_summary",
+                    data: {
+                      boostSummary: {
+                        targetIncreasePercent: 10,
+                        citationMode: "quote",
+                        fetchedSourcesCount: 4,
+                        boostedParagraphCount: 5,
+                        cnkiMatchedChars: 340,
+                        estimatedCnkiIncreasePct: 10.6,
+                        estimatedGeneralIncreasePct: 11.2,
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+            localBilling: {
+              access: "wallet",
+              chargedFen: 160,
+              holdState: "settled",
+              charCount: 3200,
+            },
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/agent/sessions/sess_boost_1/export") {
+        return new Response("这是融入知网参考文献原文后的最终增重正文。", {
+          status: 200,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "content-disposition": "attachment; filename=\"paper_boost.txt\"",
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/agent/sessions/sess_boost_1/export/report") {
+        return new Response("# 增重对照报告\n\n- 段落 1 已增重", {
+          status: 200,
+          headers: {
+            "content-type": "text/markdown; charset=utf-8",
+          },
+        });
+      }
+      return makeJsonResponse({ error: "unexpected" }, { status: 404 });
+    });
+
+    // 1) boost-quote
+    stdoutChunks = [];
+    const quoteCode = await runCli(
+      ["rewrite", "boost-quote", "--text", "论文正文与参考文献列表。", "--json"],
+      { fetchImpl: mock.fetchImpl },
+    );
+    expect(quoteCode).toBe(EXIT_CODES.OK);
+    const quoteOut = readJsonStdout();
+    expect((quoteOut.data as any).billingSummary).toMatchObject({
+      mode: "wallet",
+      isMemberFree: false,
+      payableFen: 160,
+      payableYuan: "1.60",
+      sufficient: true,
+    });
+
+    // 2) boost (auto-waits & directly returns final boosted text + optional report)
+    stdoutChunks = [];
+    const reportOutPath = path.join(tempDir, "boost_report.md");
+    const boostCode = await runCli(
+      [
+        "rewrite",
+        "boost",
+        "--text",
+        "论文正文与参考文献列表。",
+        "--target",
+        "10",
+        "--mode",
+        "quote",
+        "--poll-interval",
+        "2",
+        "--report-out",
+        reportOutPath,
+        "--json",
+      ],
+      { fetchImpl: mock.fetchImpl },
+    );
+    expect(boostCode).toBe(EXIT_CODES.OK);
+    expect(sessionPollCount).toBe(1);
+    expect(capturedForm?.get("goal")).toBe("boost");
+    expect(capturedForm?.get("preset")).toBe("boost_quote");
+    expect(capturedForm?.get("targetIncreasePercent")).toBe("10");
+    expect(capturedForm?.get("autoStart")).toBe("true");
+    const boostOut = readJsonStdout();
+    expect((boostOut.data as any).sessionId).toBe("sess_boost_1");
+    expect((boostOut.data as any).text).toBe(
+      "这是融入知网参考文献原文后的最终增重正文。",
+    );
+    expect((boostOut.data as any).boostSummary.estimatedCnkiIncreasePct).toBe(10.6);
+    expect((boostOut.data as any).reportSavedPath).toBe(reportOutPath);
+    expect(fs.readFileSync(reportOutPath, "utf8")).toContain("增重对照报告");
+  });
+
+  it("formats detect text confidence and emits reportPageUrl on detect file completion", async () => {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ baseUrl: "https://c.cpaper.top", token: "tok" }),
+      "utf8",
+    );
+    const mock = createMockFetch((req) => {
+      if (req.url === "https://c.cpaper.top/api/rewrite/detect/aigc/text") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            confidence: 42.5,
+            riskLevel: "low",
+            charCount: 36,
+            descriptions: ["句式较均匀"],
+          },
+        });
+      }
+      if (req.url === "https://c.cpaper.top/api/rewrite/detect/aigc/file") {
+        return makeJsonResponse(
+          {
+            success: true,
+            data: {
+              taskId: 88,
+              status: "processing",
+              sourceName: "sample.txt",
+            },
+          },
+          { status: 202 },
+        );
+      }
+      if (req.url === "https://c.cpaper.top/api/rewrite/detect/aigc/file/jobs/88") {
+        return makeJsonResponse({
+          success: true,
+          data: {
+            taskId: 88,
+            workspaceId: "2afaad67-9593-4982-87d6-47a738781062",
+            status: "done",
+            progress: { current: 4, total: 4 },
+            report: {
+              filename: "sample-AIGC检测报告.zip",
+              url: "/api/private-files/aigc-detection-reports/1/r.zip",
+            },
+          },
+        });
+      }
+      return makeJsonResponse({ error: "unexpected" }, { status: 404 });
+    });
+
+    // Human-readable detect text output shows confidence instead of "-"
+    stdoutChunks = [];
+    const textCode = await runCli(
+      ["detect", "text", "--text", "这是一段用于测试 AIGC 文本检测展示的中文段落。"],
+      { fetchImpl: mock.fetchImpl },
+    );
+    expect(textCode).toBe(EXIT_CODES.OK);
+    const humanTextOut = stdoutChunks.join("");
+    expect(humanTextOut).toContain("综合 AIGC 参考率: 42.50%");
+    expect(humanTextOut).toContain("风险等级: 低风险 (low)");
+
+    // detect file includes reportPageUrl
+    stdoutChunks = [];
+    const samplePath = path.join(tempDir, "sample.txt");
+    fs.writeFileSync(samplePath, "测试文档检测内容。", "utf8");
+    const fileCode = await runCli(
+      ["detect", "file", "--file", samplePath, "--wait", "--json"],
+      { fetchImpl: mock.fetchImpl },
+    );
+    expect(fileCode).toBe(EXIT_CODES.OK);
+    const fileOut = readJsonStdout();
+    expect((fileOut.data as any).reportPageUrl).toBe(
+      "https://c.cpaper.top/reports/view?reportId=2afaad67-9593-4982-87d6-47a738781062",
+    );
+  });
 });

@@ -14,18 +14,18 @@ import { CliError, EXIT_CODES } from "./errors";
 import { emitError, type OutputContext } from "./format";
 import { maybeNotifyCliUpdate } from "./updateCheck";
 
-export const CLI_VERSION = "0.1.4";
+export const CLI_VERSION = "0.1.5";
 
 export function rootHelpText(): string {
   return [
-    `创三好 CLI (csh / chuangsanhao-cli v${CLI_VERSION}) — 降AI / 降重 / 查AI / 问卷工具`,
+    `创三好 CLI (csh / chuangsanhao-cli v${CLI_VERSION}) — 降AI / 降重 / 增加重复率 / 查AI / 问卷工具`,
     "",
     "用法: csh <group> <subcommand> [options]",
     "",
     "命令组:",
     "  auth       微信扫码登录、账号密码登录与令牌管理",
     "  account    查看当前用户信息、钱包余额与额度",
-    "  rewrite    降AI / 降重（文本流式改写与 .docx/.txt 文档改写）",
+    "  rewrite    降AI / 降重 / 增加重复率（文本流式改写、文档改写与参考文献增重）",
     "  detect     查AI / AIGC 检测（文本与文档检测、报告下载）",
     "  survey     问卷工具（导入解析、诊断、AI生成/定制、报价下单、答卷导出）",
     "  skill      一键安装或管理内置 AI Agent Skill（csh-assistant）",
